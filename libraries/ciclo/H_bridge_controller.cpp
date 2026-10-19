@@ -28,11 +28,14 @@ H_bridge_controller::H_bridge_controller(int R_pin, int L_pin, int PWM_frequency
 
 }
 void H_bridge_controller::init(){
-  ledcAttachPin(R_pin, this->R_channel);
   ledcSetup(this->R_channel, PWM_frequency, PWM_resolution);
+  ledcAttachPin(R_pin, this->R_channel);
 
-  ledcAttachPin(L_pin, this->L_channel);
   ledcSetup(this->L_channel, PWM_frequency, PWM_resolution);
+  ledcAttachPin(L_pin, this->L_channel);
+
+  ledcWrite(this->R_channel, 0);
+  ledcWrite(this->L_channel, 0);
 }
 
 void H_bridge_controller::SetPWM_R(int PWM) {
@@ -52,6 +55,5 @@ void H_bridge_controller::Set_L(int PWM) {
   ledcWrite(this->R_channel, 0);
   ledcWrite(this->L_channel, PWM);
 }
-
 
 

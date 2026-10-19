@@ -27,7 +27,6 @@
 LiquidCrystal_I2C lcd(0x27, 16, 2);  // LCD lib
 SimpleTimer lcd_timer; // Absolute time of the session
 SimpleTimer rpmTime; // Timer used for PID
-SimpleTimer torque_Time;
 TaskHandle_t TaskWifiHandle;
 
 //******OBJECTS******//
@@ -35,6 +34,7 @@ Encoder* encoder;
 H_bridge_controller* motorController;
 Button* btn;
 PID* PID_vel;
+PID* PID_resistance;
 Joystick* joy;
 CSV *csv;
 Memory* saved;
@@ -77,6 +77,7 @@ double t0, torque, torque_max, torque_min, torque_med;
 float acs;
 char t[10];  // Aumentado o tamanho do buffer de sprintf
 int offset, pot, sum, i, contador,pwm_motor;
+int resistance_level;
 double  t_Duration = 0.5;
 int verif = 1;
 int n_sessions;
@@ -355,6 +356,7 @@ void inicializaComponentes() {
   motorController->init();
 
   PID_vel = new PID(kp, ki, kd, wind_up_saturation);
+  PID_resistance = new PID(resistive_kp, resistive_ki, 0, resistive_integral_limit, -resistive_pid_adjustment_limit, resistive_pid_adjustment_limit);
 
 
   // Inicialização das variáveis
@@ -479,13 +481,19 @@ void passivo() {
 }
 
 //Implementation resistivo mode
+void disableResistance() {
+    motorController->Set_R(0);
+    PID_resistance->reset();
+    pwm_motor = 0;
+}
+
 void executarLogicaResistivo() {
 
     //if (done)
     //  return;'
     Serial.println("executar lógica");
     //website_data();
-    pwm_motor = def_pwm_motor();
+    resistance_level = selectResistanceLevel();
 
     delay(500);
     duration_register = duration() * 60000;
@@ -496,6 +504,7 @@ void executarLogicaResistivo() {
 
 
     if (verificationResistivo() < 1) {
+        disableResistance();
         delay(500);
         return;
     }
@@ -507,8 +516,8 @@ void executarLogicaResistivo() {
     Serial.println("logica executada");
 }
 
-int def_pwm_motor() {
-    int pwm_motor = 20;  // Inicialize o valor do PWM
+int selectResistanceLevel() {
+    int level = 0;
     lcd.setCursor(0, 0);
     lcd.print("              ");
     
@@ -519,62 +528,184 @@ int def_pwm_motor() {
             joystick_check = true;
         }
         if (joy->left() && joystick_check) {
-            // Serial.println("Left");
-            if (pwm_motor >= 10) {
-                pwm_motor -= 10;
+            if (level > 0) {
+                level--;
                 joystick_check = false;
             }
         } else if (joy->right()  && joystick_check) {
-            // Serial.println("Right");
-            if (pwm_motor < 100) {
-                pwm_motor += 10;
+            if (level < RESISTIVE_LEVEL_COUNT - 1) {
+                level++;
                 joystick_check = false;
             }
         }
         lcd.setCursor(0, 0);
-        lcd.print("PWM: ");
-        sprintf(t, "%02d", pwm_motor);
-        lcd.print(t);
+        lcd.print("Nivel resistivo ");
+        lcd.setCursor(0, 1);
+        lcd.print("Nivel: ");
+        lcd.print(level + 1);
+        lcd.print("       ");
         delay(10);  // Evitar sobrecarga do loop
     }
-    return pwm_motor;
+    return level;
 }
 
 void resistivo() {
-  delay(200);
-  contador = 0;
+    delay(200);
+    contador = 0;
     // Resetar o array de torques
     for (int i = 0; i < MAX_SAMPLES; i++) {
         lista_values[i] = 3.0;
         tempo[i]=3;
     }
-    lcd_timer.reset();
-    torque_Time.reset();
-    motorController->Set_R(pwm_motor);
+    disableResistance();
 
-    while (!lcd_timer.isReady() ) {
-      acs = cur->get_current();
-      torque = cur->get_torque(acs);
-      double dt_register = rpmTime.getTimePassed() - previous_time_register;
-      if (torque_Time.getTimePassed() > sample_t) {
-        if(dt_register > sample_t_register){
-	  if (contador <= MAX_SAMPLES) {    
-	      lista_values[contador] = torque;
-	      tempo[contador] = contador * sample_t;
-	      contador++;
-	      torque_Time.reset();
-	  }
-	  previous_time_register = rpmTime.getTimePassed();
-        }
+    const float target_torque = RESISTIVE_TORQUE_LEVELS[resistance_level];
+    const int base_pwm = RESISTIVE_BASE_PWM[resistance_level];
+    // Allow feedback to cancel all feed-forward, retaining the tested upper correction.
+    PID_resistance->setOutputLimits(-base_pwm, min(resistive_pid_adjustment_limit, resistive_pwm_limit - base_pwm));
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print("Calibrando zero");
+    delay(500);
+
+    float current_zero = 0;
+    float minimum_current = acs_max_amp;
+    float maximum_current = -acs_max_amp;
+    const int calibration_pulses = encoder->getPulses();
+    bool zero_valid = true;
+    for (int i = 0; i < 16; i++) {
+      float reading = cur->get_current();
+      if (!isfinite(reading) || abs(reading) > acs_max_amp || encoder->getPulses() != calibration_pulses) {
+        zero_valid = false;
       }
-      lcd.setCursor(1, 1);
-      lcd.print("TORQUE: ");
-      sprintf(t, "%02f", torque);
-      lcd.print(t);
-      printTime();
+      minimum_current = min(minimum_current, reading);
+      maximum_current = max(maximum_current, reading);
+      current_zero += reading;
+      delay(10);
+    }
+    current_zero /= 16;
+    if (!zero_valid || maximum_current - minimum_current > resistive_zero_max_spread) {
+      disableResistance();
+      torque_max = torque_min = torque_med = 0;
+      lcd.clear();
+      lcd.print("Falha zero");
+      Serial.println("Resistivo: zero calibration failed; keep mechanism stationary and retry.");
+      delay(2000);
+      return;
     }
 
-    saved->push_resistivo(tempo, lista_values, contador + 1);
+    lcd_timer.reset();
+    acs = 0;
+
+    unsigned long last_control_time = millis();
+    unsigned long last_display_time = 0;
+    unsigned long last_register_time = last_control_time;
+    unsigned long last_forward_motion_time = 0;
+    double previous_resistive_pulses = encoder->getPulses();
+    int forward_motion_samples = 0;
+    bool torque_filter_ready = false;
+    bool current_valid = false;
+    bool moving_forward = false;
+    double pulse_change = 0;
+    float raw_current = current_zero;
+    torque = 0;
+
+    Serial.print("Resistivo current zero:");
+    Serial.println(current_zero, 3);
+
+    while (!lcd_timer.isReady() ) {
+      unsigned long now = millis();
+
+      if (now - last_control_time >= resistive_control_interval) {
+        last_control_time = now;
+
+        double pulses = encoder->getPulses();
+        pulse_change = pulses - previous_resistive_pulses;
+        previous_resistive_pulses = pulses;
+        bool reverse_motion = pulse_change * resistive_forward_sign < 0;
+
+        if (pulse_change * resistive_forward_sign > 0) {
+          if (forward_motion_samples < resistive_motion_samples) {
+            forward_motion_samples++;
+          }
+          last_forward_motion_time = now;
+        } else if (reverse_motion) {
+          forward_motion_samples = 0;
+        }
+
+        raw_current = cur->get_current();
+        acs = raw_current - current_zero;
+        float measured_torque = cur->get_torque_magnitude(acs);
+        current_valid = isfinite(raw_current) && isfinite(acs) && abs(raw_current) <= acs_max_amp && abs(acs) <= acs_max_amp;
+        moving_forward = forward_motion_samples >= resistive_motion_samples && now - last_forward_motion_time <= resistive_stop_timeout;
+
+        if (current_valid) {
+          if (!torque_filter_ready) {
+            torque = measured_torque;
+            torque_filter_ready = true;
+          } else {
+            torque += resistive_torque_filter_alpha * (measured_torque - torque);
+          }
+        }
+
+        if (!current_valid || reverse_motion) {
+          forward_motion_samples = 0;
+          torque_filter_ready = false;
+          disableResistance();
+        } else if (moving_forward) {
+          output = PID_resistance->computePID(torque, target_torque, resistive_torque_tolerance);
+          int requested_pwm = constrain(base_pwm + (int)output, 0, resistive_pwm_limit);
+          if (requested_pwm > pwm_motor) {
+            pwm_motor = min(requested_pwm, pwm_motor + resistive_pwm_step_up);
+          } else {
+            pwm_motor = max(requested_pwm, pwm_motor - resistive_pwm_step_down);
+          }
+          motorController->Set_R(pwm_motor);
+        } else {
+          if (now - last_forward_motion_time > resistive_stop_timeout) {
+            forward_motion_samples = 0;
+          }
+          disableResistance();
+        }
+
+        if (current_valid && now - last_register_time >= (unsigned long)sample_t_register && contador < MAX_SAMPLES) {
+          lista_values[contador] = torque;
+          tempo[contador] = lcd_timer.getTimePassed();
+          contador++;
+          last_register_time = now;
+        }
+      }
+
+      if (now - last_display_time >= 200) {
+        printTime();
+        lcd.setCursor(0, 1);
+        lcd.print("T:");
+        lcd.print(torque, 2);
+        lcd.print(" P:");
+        lcd.print(pwm_motor);
+        lcd.print("   ");
+#if RESISTIVE_TELEMETRY_ENABLED
+        Serial.print("Resistivo target:");
+        Serial.print(target_torque, 3);
+        Serial.print(", torque:");
+        Serial.print(torque, 3);
+        Serial.print(", current:");
+        Serial.print(acs, 3);
+        Serial.print(", raw_current:");
+        Serial.print(raw_current, 3);
+        Serial.print(", pwm:");
+        Serial.print(pwm_motor);
+        Serial.print(", moving:");
+        Serial.print(moving_forward ? 1 : 0);
+        Serial.print(", pulses:");
+        Serial.println(pulse_change);
+#endif
+        last_display_time = now;
+      }
+    }
+
+    disableResistance();
+    saved->push_resistivo(tempo, lista_values, contador);
     delay(500);
     if (contador > 0) {  // Evitar divisão por zero
         torque_max = lista_values[0];
@@ -597,9 +728,7 @@ void resistivo() {
         torque_min = 0;
         torque_med = 0;
     }
-
     delay(100);
-    motorController->Set_R(0);
 }
 
 void print_torque_results() {
@@ -812,7 +941,7 @@ void configMode() {
 
 // Select Duration
 int duration() {
-  int t_Duration;
+  int t_Duration = 1;
   lcd.setCursor(0, 0);
   lcd.print("              ");
   while (!btn->getPress()){
@@ -822,7 +951,7 @@ int duration() {
             }
             if (joy->left() && joystick_check)
             {
-                if(t_Duration !=0 ){
+                if(t_Duration > 1){
                     t_Duration--;
                     joystick_check = false;
                 }
@@ -895,11 +1024,29 @@ int goalRPM() {
 
 int verificationResistivo() {
   lcd.clear();
-  while (!btn->getPress()) {
+
+  if (!RESISTIVE_TEST_ENABLED) {
     lcd.setCursor(0, 0);
-    lcd.print("PWM: ");
-    sprintf(t, "%02d", pwm_motor);
-    lcd.print(t);
+    lcd.print("Niveis torque");
+    lcd.setCursor(0, 1);
+    lcd.print("Teste desativado");
+    while (!btn->getPress()) {
+      delay(10);
+    }
+    lcd.clear();
+    return 0;
+  }
+
+  while (!btn->getPress()) {
+    if (joy->left()) {
+      verif = 0;
+    }
+    if (joy->right()) {
+      verif = 1;
+    }
+    lcd.setCursor(0, 0);
+    lcd.print("Nivel:");
+    lcd.print(resistance_level + 1);
     lcd.print("|");
     lcd.print("Time:");
     sprintf(t, "%02d", lcd_timer.getInterval() / 60000);

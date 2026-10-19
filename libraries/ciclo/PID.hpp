@@ -45,6 +45,8 @@ class PID {
         double previous_output;
 
         int wind_up_limit;
+        double output_min;
+        double output_max;
     public:
         /**
          * @brief Default constructor of a PID base class
@@ -54,6 +56,7 @@ class PID {
          * @param k_d Derivative constant 
          */
         PID(double k_p,double k_i,double k_d,int i_saturation);
+        PID(double k_p,double k_i,double k_d,int i_saturation,double output_min,double output_max);
 
         /**
          * @brief Computes PID value
@@ -68,6 +71,7 @@ class PID {
          * 
          */
         void reset();
+        void setOutputLimits(double minimum, double maximum);
 
         void imprimir();
 

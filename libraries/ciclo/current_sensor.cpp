@@ -44,14 +44,15 @@ void current_sensor::init() {
  * @brief Reads and returns the current
  */
 float current_sensor::get_current() {
-    int sum = 0; 
-    for (int i = 0; i < 100; i++) {
+    const int sample_count = 16;
+    int32_t sum = 0;
+    for (int i = 0; i < sample_count; i++) {
         sum += analogRead(this->pin);
-        delay(10);
+        // Spread readings across PWM phases (10 kHz); this is not synchronized sampling.
+        delayMicroseconds(137);
     }
-    //Serial.print("Média:");
-    //Serial.print(sum / 100);
-    return (float)((sum / 100) - 1850) * (1.39) / (122) - 0.20000;
+    float average = (float)sum / sample_count;
+    return (average - 1850.0) * 1.39 / 122.0 - 0.2;
 }
 
 /**
@@ -59,4 +60,9 @@ float current_sensor::get_current() {
  */
 float current_sensor::get_torque(float acs) {
     return (float)(0.4 * acs - 0.2);
+}
+
+float current_sensor::get_torque_magnitude(float acs) {
+    // Empirical estimate, not calibrated pedal torque in N.m.
+    return max(0.0f, 0.4f * abs(acs) - 0.2f);
 }

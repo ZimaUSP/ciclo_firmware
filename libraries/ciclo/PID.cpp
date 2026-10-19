@@ -18,11 +18,16 @@
  * Class Methods Bodies Definitions
  *****************************************/
 
-PID::PID(double k_p,double k_i,double k_d,int i_sat) {
+PID::PID(double k_p,double k_i,double k_d,int i_sat): PID(k_p, k_i, k_d, i_sat, -passive_pid_output_limit, passive_pid_output_limit) {
+}
+
+PID::PID(double k_p,double k_i,double k_d,int i_sat,double output_min,double output_max) {
   this->k_p = k_p;
   this->k_i = k_i;
   this->k_d = k_d; 
   this->wind_up_limit = i_sat;
+  this->output_min = output_min;
+  this->output_max = output_max;
   this->previous_input = 0;
   this->integrative_term = 0;
   this->error = 0;
@@ -80,8 +85,8 @@ double PID::computePID(double input,float setpoint,float tolerancia) {
   // Stop storing integral error when the controller is already saturated in the
   // same direction as the current error. This avoids a large overspeed after a stall.
   double unclamped_output = this->proportional + (this->k_i * this->integrative_term) + this->derivative;
-  bool saturating_high = unclamped_output >= passive_pid_output_limit && this->error > 0;
-  bool saturating_low = unclamped_output <= -passive_pid_output_limit && this->error < 0;
+  bool saturating_high = unclamped_output >= this->output_max && this->error > 0;
+  bool saturating_low = unclamped_output <= this->output_min && this->error < 0;
 
   if (dt_seconds > 0 && !saturating_high && !saturating_low) {
     this->integrative_term += this->error * dt_seconds;
@@ -98,10 +103,10 @@ double PID::computePID(double input,float setpoint,float tolerancia) {
   // PID output uses the average-based derivative (difference of averages)
   double out = proportional + integrative + derivative;
 
-  if (out < -passive_pid_output_limit) { // Safety measure
-    out = -passive_pid_output_limit;
-  } else if (out > passive_pid_output_limit) {
-    out = passive_pid_output_limit;
+  if (out < this->output_min) { // Safety measure
+    out = this->output_min;
+  } else if (out > this->output_max) {
+    out = this->output_max;
   }
 
   this->previous_error = this->error;                 // remember current error
@@ -109,6 +114,13 @@ double PID::computePID(double input,float setpoint,float tolerancia) {
   this->previous_input = input;                       // remember current input
   this->previous_input_avg = current_avg;             // remember current average for next derivative
   return out;
+}
+
+void PID::setOutputLimits(double minimum, double maximum) {
+  if (minimum > maximum) return;
+  this->output_min = minimum;
+  this->output_max = maximum;
+  reset();
 }
 
 void PID::reset() {

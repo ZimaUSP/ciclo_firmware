@@ -41,6 +41,11 @@ class current_sensor {
          * @brief Calculates and returns the torque based on the current
          */
         float get_torque(float acs);
+
+        /**
+         * @brief Calculates torque magnitude for direction-independent resistance control
+         */
+        float get_torque_magnitude(float acs);
 };
 
 #endif  // __current_sensor_HPP__

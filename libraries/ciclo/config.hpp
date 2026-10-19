@@ -81,6 +81,29 @@
 #define wind_up_saturation 15
 #define passive_pid_output_limit 75
 
+// Resistive control
+#define RESISTIVE_LEVEL_COUNT 3
+// Provisional settings for bench calibration; validate before patient use.
+#define RESISTIVE_TEST_ENABLED true
+#define RESISTIVE_TELEMETRY_ENABLED false
+// Maximum spread (A) accepted during stationary zero calibration; provisional.
+#define resistive_zero_max_spread 0.2f
+static const float RESISTIVE_TORQUE_LEVELS[RESISTIVE_LEVEL_COUNT] = {2.0, 3.5, 5.0};
+static const int RESISTIVE_BASE_PWM[RESISTIVE_LEVEL_COUNT] = {18, 35, 55};
+#define resistive_kp 6.0
+#define resistive_ki 1.0
+#define resistive_integral_limit 12
+#define resistive_pid_adjustment_limit 12
+#define resistive_pwm_limit 80
+#define resistive_control_interval 50
+#define resistive_stop_timeout 100
+#define resistive_motion_samples 2
+#define resistive_forward_sign 1
+#define resistive_pwm_step_up 1
+#define resistive_pwm_step_down 4
+#define resistive_torque_filter_alpha 0.15
+#define resistive_torque_tolerance 0.02
+
 //Rele
 #define stand_by_active 9
 #define passive_active 10

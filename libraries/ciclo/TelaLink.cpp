@@ -1,10 +1,4 @@
-/**
- * @file  TelaLink.cpp
- *
- * @brief Comunicação ESP-NOW entre a ESP do ciclo e a ESP da tela
- *
- * @date 12/2026
- */
+// Comunicacao ESP-NOW entre o ciclo e a tela
 
 #include "TelaLink.hpp"
 #include "config.hpp"
@@ -16,12 +10,12 @@
 #define ACK_TIMEOUT_MS 1500
 
 static const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-static const char *NAMESPACES[3] = {"normal", "resistivo", "passivo"};   // ordem de CT_MODE_*
+static const char *NAMESPACES[3] = {"normal", "resistivo", "passivo"};   // nomes dos modos
 
 enum LinkState : uint8_t {
     TL_IDLE = 0,
-    TL_PENDING,     // START recebido; aguardando main_ciclo preparar/calibrar e responder
-    TL_RUNNING      // sessão em andamento
+    TL_PENDING,     // aguardando inicio da sessao
+    TL_RUNNING      // sessao em andamento
 };
 
 static volatile bool started = false;
@@ -94,7 +88,7 @@ static void handleStartPacket(const CtSessionStart *s) {
     portENTER_CRITICAL(&stateMux);
     if (linkState == TL_RUNNING) {
         if (s->request_id != 0 && s->request_id == activeRequestId) {
-            // Retry da tela porque o primeiro ACK OK se perdeu: idempotente
+            // Reenvio do mesmo pedido
             sendNow = true;
             replyStatus = CT_START_OK;
             setLastCommandLocked("START_ACK: OK");
@@ -105,7 +99,7 @@ static void handleStartPacket(const CtSessionStart *s) {
         }
     } else if (linkState == TL_PENDING) {
         if (s->request_id != 0 && s->request_id == activeRequestId) {
-            // Mesmo pedido ainda em preparação/calibração: ignora retry sem responder BUSY
+            // Ignora reenvio enquanto prepara
             sendNow = false;
         } else {
             sendNow = true;
@@ -114,7 +108,7 @@ static void handleStartPacket(const CtSessionStart *s) {
         }
     } else { // TL_IDLE
         if (s->request_id != 0 && s->request_id == lastRejectedId) {
-            // Retry de um pedido já recusado (ex.: falha na calibração): repete o mesmo status
+            // Repete o erro do pedido recusado
             sendNow = true;
             replyStatus = lastRejectedStatus;
             setLastCommandLocked(startStatusLabel(replyStatus));
@@ -213,18 +207,17 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
     }
 }
 
-// Pode ser chamada pela tarefa do Wi-Fi e pelo loop: só uma liga o ESP-NOW
+// Inicializa o ESP-NOW uma vez
 static bool start() {
     if (started) return true;
-    if (WiFi.status() != WL_CONNECTED) return false;      // ESP-NOW usa o canal do Wi-Fi
+    if (WiFi.status() != WL_CONNECTED) return false;      // Precisa do Wi-Fi conectado
     portENTER_CRITICAL(&startMux);
     bool busy = starting;
     starting = true;
     portEXIT_CRITICAL(&startMux);
     if (busy) return false;
 
-    // Sem economia de energia: com ela o rádio dorme entre os beacons do roteador
-    // e perde os pacotes ESP-NOW da tela (a tela também desliga)
+    // Desliga economia de energia para nao perder pacotes
     WiFi.setSleep(false);
     bool ok = esp_now_init() == ESP_OK;
     Serial.printf("ESP-NOW: %s (canal %d)\n", ok ? "ligado" : "falha ao ligar", (int)WiFi.channel());
@@ -326,22 +319,21 @@ static int pendingSessions(Memory *saved, uint8_t mode) {
     return saved->get_saved_sessions_passivo();
 }
 
-// Manda a sessão mais antiga do modo. true = a tela gravou e a sessão foi apagada.
+// Envia a sessao mais antiga do modo
 static bool sendOldest(Memory *saved, uint8_t mode) {
     const char *ns = NAMESPACES[mode];
 
-    // Índice e tamanho da sessão mais antiga, lidos como a Memory grava
+    // Le indice e tamanho da sessao salva
     Preferences pref;
     pref.begin(ns, true);
     int old = pref.getInt("old", 0);
     int size = pref.getBytesLength((String(old) + "_tempo").c_str()) / sizeof(int);
     pref.end();
 
-    // Normal e Passivo gravam contador + 1 posições (última não é amostra);
-    // Resistivo (versão com níveis) grava exatamente contador amostras.
+    // Ajusta quantidade de amostras validas
     int validSamples = (mode == CT_MODE_RESISTIVO) ? size : (size - 1);
     int total = min(validSamples, CT_MAX_SAMPLES);
-    if (total <= 0) {                                     // sessão vazia: só descarta
+    if (total <= 0) {                                     // descarta sessao vazia
         saved->change_namespace(ns);
         saved->remove_old();
         return true;
@@ -378,7 +370,7 @@ static bool sendOldest(Memory *saved, uint8_t mode) {
     uint32_t t0 = millis();
     while (millis() - t0 < ACK_TIMEOUT_MS) {
         if (ackReceived && ackId == (uint32_t)old && ackMode == mode) {
-            if (ackStatus != CT_ACK_SAVED) return false;  // tela não gravou: guarda a sessão
+            if (ackStatus != CT_ACK_SAVED) return false;  // mantem sessao se nao gravou
             saved->change_namespace(ns);
             saved->remove_old();
             Serial.printf("Sessao %s #%d entregue a tela e apagada\n", ns, old);
@@ -394,7 +386,7 @@ static portMUX_TYPE sendMux = portMUX_INITIALIZER_UNLOCKED;
 
 void telaLinkSendPending(Memory *saved) {
     if (!start()) return;
-    portENTER_CRITICAL(&sendMux);                         // um envio por vez (Wi-Fi e loop)
+    portENTER_CRITICAL(&sendMux);                         // evita envios simultaneos
     bool busy = sending;
     sending = true;
     portEXIT_CRITICAL(&sendMux);
@@ -403,7 +395,7 @@ void telaLinkSendPending(Memory *saved) {
     bool ok = true;
     for (uint8_t mode = CT_MODE_NORMAL; ok && mode <= CT_MODE_PASSIVO; mode++) {
         while (ok && pendingSessions(saved, mode) > 0) {
-            ok = sendOldest(saved, mode);                 // tela fora do ar: tenta depois
+            ok = sendOldest(saved, mode);                 // tenta novamente depois se falhar
         }
     }
     sending = false;

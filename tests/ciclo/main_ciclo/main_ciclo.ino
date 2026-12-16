@@ -77,13 +77,13 @@ int duration_register;
 uint32_t adc_register;
 uint32_t wifi_register;
 
-// Wi-Fi (mantém a lógica de conexão via portal "CicloErgometro")
+// Configuracao do Wi-Fi
 WiFiManager wm;
 
-// Comando de sessão atual recebido da tela
+// Comando recebido da tela
 TelaSessionCommand activeCmd = {};
 
-// Resultado da execução do modo resistivo
+// Retorno do modo resistivo
 const int RES_COMPLETED  = 0;
 const int RES_ABORTED    = 1;
 const int RES_CAL_FAILED = 2;
@@ -112,7 +112,7 @@ void conectarWiFi() {
   } else {
     Serial.println("Conectado!");
     telaLinkBegin();
-    telaLinkSendPending(saved); // manda as sessoes guardadas para a tela
+    telaLinkSendPending(saved); // Envia sessoes salvas para a tela
   }
 
   Serial.println("");
@@ -206,7 +206,7 @@ void printTime() {
   lcd.print(t);
 }
 
-// Retorna true se concluiu naturalmente; false se foi abortada pela tela (não salva)
+// Retorna false se a sessao foi cancelada
 bool passivo() {
   contador = 0;
   previous_time = 0;
@@ -282,7 +282,7 @@ int resistivo(uint32_t request_id) {
   lcd.clear();
   lcdPrintLine(0, "Calibrando zero");
 
-  // Espera estabilização (500 ms) checando abort
+  // Aguarda estabilizacao e checa se cancelou
   for (int w = 0; w < 50; w++) {
     if (telaLinkAbortRequested()) {
       disableResistance();
@@ -328,7 +328,7 @@ int resistivo(uint32_t request_id) {
     return RES_ABORTED;
   }
 
-  // Calibração OK: confirma início para a tela antes de abrir o loop de controle
+  // Avisa a tela que a sessao comecou
   telaLinkRespondStart(request_id, CT_START_OK);
 
   lcd.clear();
@@ -469,7 +469,7 @@ int resistivo(uint32_t request_id) {
   return RES_COMPLETED;
 }
 
-// Retorna true se concluiu naturalmente; false se foi abortada pela tela (não salva)
+// Retorna false se a sessao foi cancelada
 bool normal() {
   contador = 0;
   last_pulses = encoder->getPulses();
@@ -511,9 +511,7 @@ bool normal() {
   return true;
 }
 
-// Loop de 2 telas no LCD enquanto aguarda comando da tela:
-//   Tela 0: último comando trocado por ESP-NOW
-//   Tela 1: nome da rede Wi-Fi (clicar no joystick reseta o Wi-Fi)
+// Menu de espera no LCD (comando recebido ou reset de Wi-Fi)
 void waitCommandOrConfig() {
   int page = 0;
   int lastDrawnPage = -1;
@@ -525,7 +523,7 @@ void waitCommandOrConfig() {
   lcd.clear();
 
   while (true) {
-    // 1. Checa se chegou um CT_SESSION_START da tela
+    // Conferir se o comando 'iniciar sessao' foi recebido
     if (telaLinkTakeStartCommand(&activeCmd)) {
       if (activeCmd.mode == CT_MODE_NORMAL) STATE = NORMAL;
       else if (activeCmd.mode == CT_MODE_PASSIVO) STATE = PASSIVE;
@@ -533,7 +531,7 @@ void waitCommandOrConfig() {
       return;
     }
 
-    // 2. Navegação no joystick entre as 2 telas
+    // Troca de tela com o joystick
     if (joy->middle()) {
       joystick_check = true;
     } else if ((joy->left() || joy->right()) && joystick_check) {
@@ -541,7 +539,7 @@ void waitCommandOrConfig() {
       page = 1 - page;
     }
 
-    // 3. Clique do botão do joystick (borda de subida para evitar clique acidental)
+    // Reset do Wi-Fi ao clicar no joystick
     bool btnNow = btn->getPress();
     bool btnClicked = btnNow && !prevBtn;
     prevBtn = btnNow;
@@ -555,7 +553,7 @@ void waitCommandOrConfig() {
       reset();
     }
 
-    // 4. Atualiza LCD quando mudar de tela ou a cada 250 ms
+    // Atualiza o LCD
     unsigned long now = millis();
     if (page != lastDrawnPage || now - lastRefresh >= 250) {
       lastRefresh = now;

@@ -1,0 +1,10 @@
+# Particoes do main_tela: iguais ao "Huge APP (3MB No OTA/1MB SPIFFS)" do pacote ESP32 2.0.17.
+# Sem OTA: um so programa de 3 MB. O pacote ESP32 usa este arquivo sozinho, mesmo
+# com outro esquema escolhido no menu. Mas acima de 1,25 MB o Arduino IDE so aceita
+# gravar com Ferramentas -> Partition Scheme -> Huge APP (ver README).
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  0x5000,
+otadata,  data, ota,     0xe000,  0x2000,
+app0,     app,  ota_0,   0x10000, 0x300000,
+spiffs,   data, spiffs,  0x310000,0xE0000,
+coredump, data, coredump,0x3F0000,0x10000,

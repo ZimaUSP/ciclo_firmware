@@ -70,8 +70,16 @@ double lista_values[MAX_SAMPLES];
 int tempo[MAX_SAMPLES];
 int sample_t_register = 0;
 
-// Passivo
+//passivo
+#define SPASM_TELEMETRY_ENABLED 1
 int duration_register;
+const unsigned long EsperaEspasmo  = 3000;   // ignora a aceleração inicial
+const unsigned long TempoEspasmo = 300;    // condição precisa durar isso
+const float DesvioFreqEspasmo  = 0.40;       // desvio de 40% do alvo
+const float SPASM_CURRENT_DELTA  = 1.0;        // A acima da linha de base
+const float SPASM_BASELINE_ALPHA = 0.02;       // média móvel lenta da corrente
+bool Espasmo = false;
+
 
 // Parametros para joystick
 uint32_t adc_register;
@@ -196,6 +204,7 @@ void reset() {
   ESP.restart();
 }
 
+<<<<<<< HEAD
 // Limpa o estado da sessão e volta para STAND_BY sem reiniciar a ESP (mantém Wi-Fi/ESP-NOW)
 void resetSessionState() {
   motorController->Set_L(0);
@@ -229,23 +238,50 @@ void printTime() {
 }
 
 // Retorna false se a sessao foi cancelada
+=======
+// Implementacao do modo passivo, com deteccao de espasmo
+// Retorna false se a sessao foi cancelada pela tela
+>>>>>>> refs/remotes/origin/implementacao_tela
 bool passivo() {
   contador = 0;
   previous_time = 0;
   previous_time_register = 0;
-  last_pulses = encoder->getPulses();
-  lcd_timer.reset();
-  rpmTime.reset();
-  PID_vel->reset();
+  Espasmo = false;
 
   for (int idx = 0; idx < MAX_SAMPLES; idx++) {
     lista_values[idx] = 3.0;
     tempo[idx] = 3;
   }
 
+  // Zero do sensor de corrente, com o motor parado
+  motorController->Set_L(0);
+  motorController->Set_R(0);
+  delay(200);
+
+  float current_zero = 0;
+  for (int k = 0; k < 16; k++) {
+    if (telaLinkAbortRequested()) {
+      return false;
+    }
+    current_zero += cur->get_current();
+    delay(10);
+  }
+  current_zero /= 16; // corrente de repouso lida (media) (ref)
+
+  float current_baseline = 0;      // corrente típica aprendida durante a sessão
+  bool baseline_ready = false;     // ja recebeu algum valor
+  unsigned long suspect_since = 0; // 0 = nenhuma condição suspeita em curso
+  unsigned long session_start = millis();
+
+  last_pulses = encoder->getPulses();
+  lcd_timer.reset();
+  rpmTime.reset();
+  PID_vel->reset();
+
   while (!lcd_timer.isReady()) {
     if (telaLinkAbortRequested()) {
       motorController->Set_L(0);
+      motorController->Set_R(0);
       return false;
     }
 
@@ -272,14 +308,81 @@ bool passivo() {
       last_pulses = current_pulses;
 
       controlMotorSpeedWithPID();
+
+      // ---- Deteccao de espasmo ----
+      unsigned long now = millis();
+      float i_motor = fabs(cur->get_current() - current_zero);
+      bool warm = now - session_start > EsperaEspasmo;
+      bool saturated = fabs(output) >= passive_pid_output_limit;
+
+      // Travou: RPM caiu muito E (corrente acima do normal OU PID no limite)
+      bool travou = actual_rpm < goal_rpm * (1.0 - DesvioFreqEspasmo) &&
+                    (saturated || (baseline_ready && i_motor > current_baseline + SPASM_CURRENT_DELTA));
+      // Empurrou: RPM subiu muito acima do alvo
+      bool empurrou = actual_rpm > goal_rpm * (1.0 + DesvioFreqEspasmo);
+      bool suspeito = warm && (travou || empurrou);
+
+#if SPASM_TELEMETRY_ENABLED
+      static int telem_count = 0;
+      // imprime 1 a cada 5 amostras, e só se houver espaço no buffer (não bloqueia)
+      if (++telem_count >= 5 && Serial.availableForWrite() >= 80) {
+        telem_count = 0;
+        Serial.printf("rpm:%.1f,alvo:%d,pwm:%.1f,corrente:%.2f,base:%.2f,suspeito:%d\n",
+                      actual_rpm, goal_rpm, output, i_motor, current_baseline, suspeito ? 1 : 0);
+      }
+#endif
+
+      if (suspeito) {
+        if (suspect_since == 0) suspect_since = now;
+        if (now - suspect_since >= TempoEspasmo) {
+          Espasmo = true;
+          break;  // encerra a sessão
+        }
+      } else {
+        suspect_since = 0;
+        // Só aprende a linha de base em pedalada normal
+        if (warm) {
+          if (!baseline_ready) {
+            current_baseline = i_motor;
+            baseline_ready = true;
+          } else {
+            current_baseline += SPASM_BASELINE_ALPHA * (i_motor - current_baseline);
+          }
+        }
+      }
     }
 
     printTime();
   }
 
+  // Desliga o motor antes de qualquer outra coisa
   motorController->Set_L(0);
-  saved->push_passivo(tempo, lista_values, contador + 1);
+  motorController->Set_R(0);
+
+  saved->push_passivo(tempo, lista_values, contador);  // era contador + 1
+
+  if (Espasmo) {
+    Serial.println("ESPASMO DETECTADO - sessao interrompida");
+    lcd.clear();
+    lcdPrintLine(0, "Espasmo!");
+    lcdPrintLine(1, "Sessao parada");
+    while (!btn->getPress()) {  // espera o botão antes de seguir
+      delay(10);
+    }
+  }
   return true;
+}
+
+// Print stopwatch in LCD
+
+void printTime() {
+  lcd.setCursor(0, 0);
+  lcd.print("Duration: ");
+  sprintf(t, "%02d", lcd_timer.getMinutes());
+  lcd.print(t);
+  lcd.print(":");
+  sprintf(t, "%02d", lcd_timer.getSeconds());
+  lcd.print(t);
 }
 
 // Implementation resistivo mode

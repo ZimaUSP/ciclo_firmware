@@ -159,7 +159,7 @@ void inicializaComponentes() {
   btn->init();
 
   lcd.init();
-  lcd.backlight();
+  lcd.noBacklight();
   last_t = millis();
 
   joy = new Joystick(pot_pin, adc_register, wifi_register);
@@ -194,6 +194,28 @@ void controlMotorSpeedWithPID() {
 
 void reset() {
   ESP.restart();
+}
+
+// Limpa o estado da sessão e volta para STAND_BY sem reiniciar a ESP (mantém Wi-Fi/ESP-NOW)
+void resetSessionState() {
+  motorController->Set_L(0);
+  motorController->Set_R(0);
+  PID_vel->reset();
+  PID_resistance->reset();
+  encoder->setPulses(0);
+  current_pulses = 0;
+  last_pulses = 0;
+  delta_pulses = 0;
+  actual_rpm = 0;
+  output = 0;
+  pwm_motor = 0;
+  torque = 0;
+  acs = 0;
+  contador = 0;
+  previous_time = 0;
+  previous_time_register = 0;
+  activeCmd = {};
+  STATE = STAND_BY;
 }
 
 void printTime() {
@@ -624,7 +646,8 @@ void loop() {
 
       if (telaLinkAbortRequested()) {
         telaLinkConfirmAbort();
-        reset();
+        resetSessionState();
+        return;
       }
       telaLinkRespondStart(activeCmd.request_id, CT_START_OK);
 
@@ -640,7 +663,7 @@ void loop() {
         telaLinkFinishSession();
       }
       delay(200);
-      reset();
+      resetSessionState();
       return;
     }
 
@@ -654,7 +677,8 @@ void loop() {
 
       if (telaLinkAbortRequested()) {
         telaLinkConfirmAbort();
-        reset();
+        resetSessionState();
+        return;
       }
       telaLinkRespondStart(activeCmd.request_id, CT_START_OK);
 
@@ -670,7 +694,7 @@ void loop() {
         telaLinkFinishSession();
       }
       delay(200);
-      reset();
+      resetSessionState();
       return;
     }
 
@@ -680,7 +704,7 @@ void loop() {
       disableResistance();
       if (!RESISTIVE_TEST_ENABLED || activeCmd.param < 1 || activeCmd.param > RESISTIVE_LEVEL_COUNT) {
         telaLinkRespondStart(activeCmd.request_id, CT_START_INVALID);
-        STATE = STAND_BY;
+        resetSessionState();
         return;
       }
 
@@ -692,7 +716,7 @@ void loop() {
       int res = resistivo(activeCmd.request_id);
       disableResistance();
       if (res == RES_CAL_FAILED) {
-        STATE = STAND_BY;
+        resetSessionState();
         return;
       }
 
@@ -707,7 +731,7 @@ void loop() {
         lcdPrintLine(0, "FIM");
       }
       delay(200);
-      reset();
+      resetSessionState();
       return;
     }
 

@@ -14,7 +14,6 @@ Expected layout:
     patients.csv                nome,id,normal,resistivo,passivo
     patients/<id>.csv           numero,distancia,rpm,modo,data
     sessions/base-session.csv   tempo,rpm,velocidade,forcaAssistiva,forcaOpositora
-    wifi/redes.csv              ssid,senha (redes Wi-Fi da tela)
 """
 import gzip
 import os
@@ -198,43 +197,6 @@ def check_session(root):
                      f"'.' decimals (chart shows 0)")
 
 
-def check_wifi(root):
-    """wifi/redes.csv: cabeçalho ssid,senha e uma rede por linha. A senha é tudo
-    depois da primeira vírgula. Nunca mostra as senhas."""
-    path = find(root, "wifi/redes.csv")
-    if not path:
-        warn("wifi/redes.csv missing: the screen will have no Wi-Fi networks to choose")
-        return
-    raw = open(path, "rb").read()
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        err("wifi/redes.csv: not UTF-8. Convert it: iconv -f WINDOWS-1252 -t UTF-8")
-        return
-    lines = text.strip().split("\n")
-    count = 0
-    for i, line in enumerate(lines[1:], start=2):
-        if not line.strip():
-            continue
-        if "," not in line:
-            err(f"wifi/redes.csv line {i}: no ',' between network name and password")
-            continue
-        ssid, password = (p.strip() for p in line.split(",", 1))
-        if not ssid:
-            err(f"wifi/redes.csv line {i}: empty network name")
-            continue
-        if len(ssid.encode("utf-8")) > 32:
-            err(f"wifi/redes.csv line {i}: network name longer than 32 bytes")
-        if password and not 8 <= len(password) <= 63:
-            warn(f"wifi/redes.csv line {i}: password for {ssid!r} has {len(password)} "
-                 f"characters (WPA passwords have 8 to 63)")
-        count += 1
-    if count == 0:
-        warn("wifi/redes.csv: no networks")
-    elif count > 8:
-        warn(f"wifi/redes.csv: {count} networks, the board only reads the first 8")
-
-
 def check_names(root):
     for dirpath, _, files in os.walk(root):
         rel = os.path.relpath(dirpath, root)
@@ -264,7 +226,8 @@ def main():
     ids = check_patients(root)
     check_patient_files(root, ids)
     check_session(root)
-    check_wifi(root)
+    if find(root, "wifi/redes.csv"):
+        warn("wifi/redes.csv: old plaintext credentials; remove after setting up WiFiManager")
     check_names(root)
 
     for m in errors:

@@ -7,9 +7,10 @@
   loop() (núcleo 1): só a interface (LVGL).
   SiteServer (núcleo 0): cartão SD, Wi-Fi e servidor, numa tarefa própria.
 
-  Wi-Fi: as redes ficam no cartão, em /wifi/redes.csv (ssid,senha). Na tela
-  Configurações, escolha a rede na lista "Wi-Fi" e toque em GETIP: a placa conecta
-  e o botão mostra o endereço do site. A última rede usada é reconectada ao ligar.
+  Wi-Fi: a placa tenta reconectar usando as credenciais salvas pelo WiFiManager.
+  Se necessário, conecte um celular ou computador à rede CicloTela e abra
+  http://192.168.4.1/ para configurar. O botão "Configurar Wi-Fi" reabre o portal.
+  GETIP verifica o link com o ciclo, e a tela mostra o endereço do site.
 
   Sessões: o ciclo manda cada sessão por ESP-NOW (libraries/tela/SessionLink); a
   tela grava no cartão e confirma. Só então o ciclo apaga a sessão da memória dele.
@@ -43,9 +44,8 @@ void setup() {
     // Lista de pacientes do cartao SD
     ui_set_patient_list_provider(SiteServer::patientList);
 
-    // Tela Configurações: lista de redes, botão GETIP e estado da conexão
-    ui_set_wifi_list_provider(SiteServer::networkList);
-    ui_set_wifi_connect_handler(SiteServer::connectTo);
+    // Tela Configurações: portal Wi-Fi, botão GETIP e estado da conexão
+    ui_set_wifi_setup_handler(SiteServer::configureWiFi);
     ui_set_wifi_status_provider(SiteServer::wifiStatus);
     ui_set_ip_text_provider(SiteServer::addressText);
     ui_set_cycle_check(SessionLink::pingCycle, SessionLink::cycleStatus);

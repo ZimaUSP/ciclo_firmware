@@ -105,11 +105,12 @@ int SessionLink::cycleStatus() {
 
 void SessionLink::startSession(uint8_t mode, uint8_t durationMin, uint8_t param, bool reverse) {
     uint32_t now = millis();
+    const bool wifiReady = SiteServer::wifiStatus() == 1;
     portENTER_CRITICAL(&cmdMux);
-    if (WiFi.status() != WL_CONNECTED) {
+    if (!wifiReady) {
         startState = -1;
         portEXIT_CRITICAL(&cmdMux);
-        Serial.println("ESP-NOW: startSession falhou (Wi-Fi desconectado)");
+        Serial.println("ESP-NOW: startSession falhou (Wi-Fi indisponivel)");
         return;
     }
     uint32_t reqId = generateRequestId();
@@ -373,8 +374,10 @@ static void processOutgoing(bool &bootAbortSent) {
 
 void SessionLink::task(void *param) {
     (void)param;
-    // Espera o Wi-Fi (o ESP-NOW usa o mesmo rádio) e o cartão
-    while (WiFi.getMode() == WIFI_OFF || !SiteServer::sdReady()) vTaskDelay(pdMS_TO_TICKS(200));
+    // Espera o portal inicial terminar antes de usar o rádio para ESP-NOW.
+    while (!SiteServer::sdReady() || SiteServer::wifiStatus() == 0 || WiFi.getMode() == WIFI_OFF) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
     if (esp_now_init() != ESP_OK) {
         Serial.println("ESP-NOW: falha ao iniciar");
         vTaskDelete(NULL);

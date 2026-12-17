@@ -50,9 +50,7 @@
 
 // ---------------- Site e Wi-Fi ----------------
 #define SITE_HOSTNAME       "ciclo"         // -> http://ciclo.local
-#define WIFI_LIST_FILE      "/wifi/redes.csv"   // redes no cartão: ssid,senha
-#define WIFI_MAX_NETWORKS   8
-#define WIFI_TIMEOUT_MS     20000           // desiste de conectar depois de 20 s
+#define WIFI_SETUP_AP       "CicloTela"      // rede do portal WiFiManager
 
 // ---------------- Sessões do ciclo ----------------
 // Por enquanto toda sessão recebida vai para este paciente, com esta data.

@@ -10,7 +10,6 @@
  *   /patients.csv               nome,id,normal,resistivo,passivo
  *   /patients/<id>.csv          numero,distancia,rpm,modo,data
  *   /sessions/base-session.csv  tempo,rpm,velocidade,forcaAssistiva,forcaOpositora
- *   /wifi/redes.csv             ssid,senha   (redes Wi-Fi; não é servido pelo site)
  *
  * Só leitura: responde GET para o site e para *.csv em /, /patients e /sessions
  * (nomes só com letras, números, '_' e '-'). Todo o resto recebe 404.
@@ -18,12 +17,11 @@
  * Tudo (cartão, Wi-Fi e servidor) roda numa tarefa própria no núcleo 0, então o
  * loop() fica livre para a interface.
  *
- * Wi-Fi: as redes vêm de /wifi/redes.csv. A tela Configurações mostra a lista e o
- * botão GETIP chama connectTo() com a rede escolhida. A última rede usada fica
- * salva na placa e é reconectada sozinha ao ligar.
+ * Wi-Fi: o WiFiManager reconecta usando as credenciais salvas na placa ou abre
+ * o portal CicloTela. A tela Configurações pode pedir para reabrir o portal.
  *
- * LED: azul = iniciando/conectando, verde = no Wi-Fi, ciano = esperando escolher a
- * rede, magenta = falha no Wi-Fi ou sem redes no cartão, vermelho = sem cartão.
+ * LED: azul = iniciando/conectando, verde = no Wi-Fi, ciano = portal aberto,
+ * magenta = Wi-Fi desconectado, vermelho = sem cartão.
  */
 
 #ifndef __SITE_SERVER_HPP__
@@ -43,20 +41,16 @@ class SiteServer {
         // ("Conectando a Zima...", "Sem cartao SD"). Pode ser chamada de qualquer tarefa.
         static void addressText(char *out, size_t len);
 
-        // Escreve os nomes das redes do cartão, um por linha. Retorna um número que
-        // muda quando a lista muda (0 = ainda não carregada). Qualquer tarefa.
-        static unsigned networkList(char *out, size_t len);
-
         // Lista os pacientes de /patients.csv
         static unsigned patientList(char *out, size_t len);
 
         // Recarrega /patients.csv do cartao
         static void reloadPatients();
 
-        // Pede para conectar na rede (precisa estar em /wifi/redes.csv)
-        static void connectTo(const char *ssid);
+        // Pede para a tarefa do servidor abrir o portal de configuração.
+        static void configureWiFi();
 
-        // Estado do Wi-Fi (1: conectado, 0: conectando, -1: falha)
+        // Estado do Wi-Fi (1: conectado, 0: configurando, -1: desconectado)
         static int wifiStatus();
 
         // Cartão: true depois de montado. Quem mais ler ou gravar no cartão

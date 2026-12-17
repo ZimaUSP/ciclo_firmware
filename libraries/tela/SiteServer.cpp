@@ -11,9 +11,10 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <ESPmDNS.h>
-#include <Preferences.h>
+#include <WiFiManager.h>
 #include <SPI.h>
 #include <SD.h>
+#include <atomic>
 
 static SPIClass sdSPI(VSPI);
 static WebServer server(80);
@@ -175,33 +176,11 @@ static void handleRequest() {
 }
 
 // ---------------------------------------------------------------------
-// Wi-Fi: as redes vêm do cartão (WIFI_LIST_FILE). A tela Configurações mostra a
-// lista; GETIP chama connectTo() com a rede escolhida. A última rede usada fica
-// salva na placa (Preferences) e é reconectada ao ligar.
-struct Network {
-    char ssid[33];
-    char pass[65];
-};
-static Network networks[WIFI_MAX_NETWORKS];
-static int networkCount = 0;
-static char networkNames[WIFI_MAX_NETWORKS * 34] = "";   // nomes, um por linha
-static volatile unsigned networkListVersion = 0;         // 0 = ainda não carregada
-static portMUX_TYPE listMux = portMUX_INITIALIZER_UNLOCKED;
+static std::atomic<bool> wifiSetupPendingOrActive{true};
 
 static String patientNames;                              // lista de pacientes
 static volatile unsigned patientListVersion = 0;         // versao da lista de pacientes
 static SemaphoreHandle_t patientListLock = NULL;
-
-static char requestedSsid[33] = "";                      // pedido da tela (GETIP)
-static volatile bool connectRequested = false;
-static portMUX_TYPE requestMux = portMUX_INITIALIZER_UNLOCKED;
-
-static char currentSsid[33] = "";                        // rede em uso / tentando
-static volatile bool connecting = false;
-static bool wasConnected = false;
-static bool lastConnectFailed = false;
-static uint32_t connectStarted = 0;
-static Preferences prefs;
 
 static void trim(char *s) {
     char *start = s;
@@ -209,51 +188,6 @@ static void trim(char *s) {
     if (start != s) memmove(s, start, strlen(start) + 1);
     size_t n = strlen(s);
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) s[--n] = '\0';
-}
-
-// Lê WIFI_LIST_FILE: cabeçalho "ssid,senha" e uma rede por linha. A senha é
-// tudo depois da primeira vírgula (pode ter vírgulas).
-static void loadNetworks() {
-    networkCount = 0;
-    char list[sizeof(networkNames)] = "";
-
-    xSemaphoreTake(sdLock, portMAX_DELAY);
-    File f = SD.open(WIFI_LIST_FILE, FILE_READ);
-    if (f && !f.isDirectory()) {
-        bool header = true;
-        while (f.available() && networkCount < WIFI_MAX_NETWORKS) {
-            String line = f.readStringUntil('\n');
-            if (header) { header = false; continue; }
-            int comma = line.indexOf(',');
-            if (comma <= 0) continue;
-            Network &n = networks[networkCount];
-            strlcpy(n.ssid, line.substring(0, comma).c_str(), sizeof(n.ssid));
-            strlcpy(n.pass, line.substring(comma + 1).c_str(), sizeof(n.pass));
-            trim(n.ssid);
-            trim(n.pass);
-            if (n.ssid[0] == '\0') continue;
-            if (list[0] != '\0') strlcat(list, "\n", sizeof(list));
-            strlcat(list, n.ssid, sizeof(list));
-            networkCount++;
-        }
-    }
-    if (f) f.close();
-    xSemaphoreGive(sdLock);
-
-    portENTER_CRITICAL(&listMux);
-    strlcpy(networkNames, list, sizeof(networkNames));
-    networkListVersion = networkListVersion + 1;
-    portEXIT_CRITICAL(&listMux);
-
-    Serial.printf("Wi-Fi: %d network(s) in %s\n", networkCount, WIFI_LIST_FILE);
-}
-
-unsigned SiteServer::networkList(char *out, size_t len) {
-    portENTER_CRITICAL(&listMux);
-    strlcpy(out, networkNames, len);
-    unsigned version = networkListVersion;
-    portEXIT_CRITICAL(&listMux);
-    return version;
 }
 
 // Carrega os pacientes de /patients.csv
@@ -306,53 +240,21 @@ void SiteServer::reloadPatients() {
     loadPatients();
 }
 
-void SiteServer::connectTo(const char *ssid) {
-    char text[48];
-    snprintf(text, sizeof(text), "Conectando a %s...", ssid);
-    portENTER_CRITICAL(&requestMux);
-    strlcpy(requestedSsid, ssid, sizeof(requestedSsid));
-    connectRequested = true;
-    lastConnectFailed = false;
-    portEXIT_CRITICAL(&requestMux);
-    setText(text);
+void SiteServer::configureWiFi() {
+    wifiSetupPendingOrActive = true;
 }
 
 int SiteServer::wifiStatus() {
-    portENTER_CRITICAL(&requestMux);
-    bool pending = connectRequested;
-    bool failed = lastConnectFailed;
-    portEXIT_CRITICAL(&requestMux);
-
     if (!sdMounted) return -1;
-    if (pending || connecting) return 0;
-    if (failed) return -1;
-    if (WiFi.status() == WL_CONNECTED) return 1;
-    return -1;
+    if (wifiSetupPendingOrActive) return 0;
+    return WiFi.status() == WL_CONNECTED ? 1 : -1;
 }
 
-static const Network *findNetwork(const char *ssid) {
-    for (int i = 0; i < networkCount; i++) {
-        if (strcmp(networks[i].ssid, ssid) == 0) return &networks[i];
-    }
-    return NULL;
-}
-
-static void beginConnect(const Network &n) {
-    char text[48];
-    snprintf(text, sizeof(text), "Conectando a %s...", n.ssid);
-    setText(text);
-    led(false, false, true);                          // azul: conectando
-    Serial.printf("Connecting to \"%s\"\n", n.ssid);
-
-    strlcpy(currentSsid, n.ssid, sizeof(currentSsid));
-    wasConnected = false;
-    portENTER_CRITICAL(&requestMux);
-    lastConnectFailed = false;
-    portEXIT_CRITICAL(&requestMux);
-    WiFi.disconnect();
-    WiFi.begin(n.ssid, n.pass);
-    connecting = true;
-    connectStarted = millis();
+static void showConfigPortal(WiFiManager *manager) {
+    setText("Conecte em " WIFI_SETUP_AP);
+    led(false, true, true);
+    Serial.printf("Connect to %s and open http://%s/\n",
+                  manager->getConfigPortalSSID().c_str(), WiFi.softAPIP().toString().c_str());
 }
 
 static void updateText() {
@@ -369,10 +271,8 @@ static void printAddress() {
     Serial.println("------------------------------------------------");
 }
 
-static void onConnected() {
-    connecting = false;
-    wasConnected = true;
-    MDNS.end();
+static void startSite() {
+    server.begin();
     if (MDNS.begin(SITE_HOSTNAME)) {
         MDNS.addService("http", "tcp", 80);
     } else {
@@ -381,50 +281,11 @@ static void onConnected() {
     led(false, true, false);                          // verde: no Wi-Fi
     updateText();
     printAddress();
-
-    // lembra a rede para conectar sozinho na próxima vez que ligar
-    if (prefs.getString("ssid", "") != String(currentSsid)) prefs.putString("ssid", currentSsid);
 }
 
-// Trata pedidos da tela e o andamento da conexão. Chamada sempre pela tarefa.
-static void wifiLoop() {
-    if (connectRequested) {
-        char ssid[33];
-        portENTER_CRITICAL(&requestMux);
-        strlcpy(ssid, requestedSsid, sizeof(ssid));
-        connectRequested = false;
-        portEXIT_CRITICAL(&requestMux);
-
-        const Network *n = findNetwork(ssid);
-        if (n == NULL) {
-            portENTER_CRITICAL(&requestMux);
-            lastConnectFailed = true;
-            portEXIT_CRITICAL(&requestMux);
-            setText("Rede nao esta no cartao");
-        } else if (WiFi.status() == WL_CONNECTED && strcmp(currentSsid, ssid) == 0) {
-            updateText();                             // já está nessa rede
-        } else {
-            beginConnect(*n);
-        }
-    }
-
-    if (connecting) {
-        if (WiFi.status() == WL_CONNECTED) {
-            onConnected();
-        } else if (millis() - connectStarted > WIFI_TIMEOUT_MS) {
-            connecting = false;
-            portENTER_CRITICAL(&requestMux);
-            lastConnectFailed = true;
-            portEXIT_CRITICAL(&requestMux);
-            WiFi.disconnect();
-            led(true, false, true);                   // magenta: falhou
-            char text[48];
-            snprintf(text, sizeof(text), "Falha ao conectar em %s", currentSsid);
-            setText(text);
-            Serial.printf("Could not join \"%s\".\n", currentSsid);
-            currentSsid[0] = '\0';
-        }
-    }
+static void stopSite() {
+    server.stop();
+    MDNS.end();
 }
 
 // ---------------------------------------------------------------------
@@ -442,44 +303,64 @@ void SiteServer::task(void *param) {
                   (unsigned long long)(SD.cardSize() / (1024ULL * 1024ULL)));
     checkCard();
     sdMounted = true;
-    loadNetworks();
     loadPatients();
 
-    WiFi.persistent(false);                           // as senhas ficam só no cartão
     WiFi.setHostname(SITE_HOSTNAME);                  // antes de mode/begin
     WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
     WiFi.setSleep(false);                             // páginas carregam mais rápido
+
+    WiFiManager wm;
+    wm.setConnectTimeout(20);
+    wm.setConfigPortalTimeout(180);
+    wm.setAPClientCheck(false);
+    wm.setWebPortalClientCheck(false);
+    wm.setAPCallback(showConfigPortal);
 
     server.on("/", HTTP_GET, handleRoot);
     server.onNotFound(handleRequest);
-    server.begin();
 
-    prefs.begin("tela", false);
-    String last = prefs.getString("ssid", "");
-    const Network *n = last.length() ? findNetwork(last.c_str()) : NULL;
-    if (n != NULL) {
-        beginConnect(*n);
-    } else if (networkCount == 0) {
-        led(true, false, true);
-        setText("Sem redes no cartao");
-    } else {
-        led(false, true, true);                       // ciano: esperando escolher a rede
-        setText("Escolha a rede e toque GETIP");
-    }
-
+    bool firstConnection = true;
+    bool siteRunning = false;
     uint32_t lastLog = millis();
     for (;;) {
-        server.handleClient();
-        wifiLoop();
+        // O portal usa a mesma porta HTTP do site. Esta tarefa pode esperar;
+        // o loop da tela continua rodando no outro núcleo.
+        if (wifiSetupPendingOrActive) {
+            if (siteRunning) {
+                stopSite();
+                siteRunning = false;
+            }
+            if (firstConnection) {
+                firstConnection = false;
+                setText("Conectando ao Wi-Fi...");
+                wm.autoConnect(WIFI_SETUP_AP);
+            } else {
+                wm.startConfigPortal(WIFI_SETUP_AP);
+            }
+            if (WiFi.status() != WL_CONNECTED) {
+                led(true, false, true);
+                setText("Wi-Fi nao conectado");
+            }
+            wifiSetupPendingOrActive = false;
+        }
+
+        const bool online = WiFi.status() == WL_CONNECTED;
+        if (siteRunning && !online) {
+            stopSite();
+            siteRunning = false;
+            led(true, false, true);
+            setText("Wi-Fi caiu, reconectando");
+        }
+        if (!siteRunning && online) {
+            startSite();
+            siteRunning = true;
+        }
+        if (siteRunning) server.handleClient();
 
         // Linha de status a cada 30 s (endereço + memória)
         if (millis() - lastLog > 30000) {
             lastLog = millis();
-            bool online = WiFi.status() == WL_CONNECTED;
-            if (!connecting && wasConnected) {
-                led(!online, online, false);
-                if (online) updateText(); else setText("Wi-Fi caiu, reconectando");
-            }
             Serial.printf("[%s] http://%s/  free heap %u  min %u\n",
                           online ? "online" : "offline",
                           WiFi.localIP().toString().c_str(),

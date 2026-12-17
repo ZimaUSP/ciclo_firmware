@@ -10,11 +10,16 @@ lv_obj_t * ui_Panel2 = NULL;
 lv_obj_t * ui_Panel3 = NULL;
 lv_obj_t * ui_Label8 = NULL;
 lv_obj_t * ui_Label9 = NULL;
-lv_obj_t * ui_Dropdown2 = NULL;
+lv_obj_t * ui_WifiStatus = NULL;
 lv_obj_t * ui_Label10 = NULL;
 lv_obj_t * ui_Panel4 = NULL;
 lv_obj_t * ui_Label22 = NULL;
 // event funtions
+static void ui_event_Panel2(lv_event_t * e)
+{
+    configurarWifi(e);
+}
+
 void ui_event_Panel3(lv_event_t * e)
 {
     lv_event_code_t event_code = lv_event_get_code(e);
@@ -73,19 +78,17 @@ void ui_Configuracoes_screen_init(void)
     ui_Label9 = lv_label_create(ui_Configuracoes);
     lv_obj_set_width(ui_Label9, LV_SIZE_CONTENT);   /// 1
     lv_obj_set_height(ui_Label9, LV_SIZE_CONTENT);    /// 1
-    lv_obj_set_x(ui_Label9, -103);
-    lv_obj_set_y(ui_Label9, -42);
+    lv_obj_set_x(ui_Label9, -2);
+    lv_obj_set_y(ui_Label9, -53);
     lv_obj_set_align(ui_Label9, LV_ALIGN_CENTER);
-    lv_label_set_text(ui_Label9, "Wi-Fi");
+    lv_label_set_text(ui_Label9, "Configurar Wi-Fi");
 
-    ui_Dropdown2 = lv_dropdown_create(ui_Configuracoes);
-    lv_dropdown_set_options(ui_Dropdown2, "ZIMA 5G\neduroam\nPoliSemFio");
-    lv_obj_set_width(ui_Dropdown2, 178);
-    lv_obj_set_height(ui_Dropdown2, LV_SIZE_CONTENT);    /// 1
-    lv_obj_set_x(ui_Dropdown2, 24);
-    lv_obj_set_y(ui_Dropdown2, -42);
-    lv_obj_set_align(ui_Dropdown2, LV_ALIGN_CENTER);
-    lv_obj_add_flag(ui_Dropdown2, LV_OBJ_FLAG_SCROLL_ON_FOCUS);     /// Flags
+    ui_WifiStatus = lv_label_create(ui_Configuracoes);
+    lv_obj_set_width(ui_WifiStatus, 250);
+    lv_obj_align(ui_WifiStatus, LV_ALIGN_CENTER, -2, -33);
+    lv_obj_set_style_text_align(ui_WifiStatus, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_label_set_long_mode(ui_WifiStatus, LV_LABEL_LONG_DOT);
+    lv_label_set_text(ui_WifiStatus, "");
 
     ui_Label10 = lv_label_create(ui_Configuracoes);
     lv_obj_set_width(ui_Label10, LV_SIZE_CONTENT);   /// 1
@@ -114,6 +117,7 @@ void ui_Configuracoes_screen_init(void)
     lv_label_set_text(ui_Label22, "Voltar");
     lv_obj_set_style_text_font(ui_Label22, &lv_font_montserrat_18, LV_PART_MAIN | LV_STATE_DEFAULT);
 
+    lv_obj_add_event_cb(ui_Panel2, ui_event_Panel2, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(ui_Panel3, ui_event_Panel3, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_Panel4, ui_event_Panel4, LV_EVENT_ALL, NULL);
 
@@ -129,7 +133,7 @@ void ui_Configuracoes_screen_destroy(void)
     ui_Panel3 = NULL;
     ui_Label8 = NULL;
     ui_Label9 = NULL;
-    ui_Dropdown2 = NULL;
+    ui_WifiStatus = NULL;
     ui_Label10 = NULL;
     ui_Panel4 = NULL;
     ui_Label22 = NULL;

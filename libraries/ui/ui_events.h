@@ -27,6 +27,7 @@ void modoPassivo(lv_event_t * e);
 void modoResistivo(lv_event_t * e);
 void modoNormal(lv_event_t * e);
 void pedirIP(lv_event_t * e);
+void configurarWifi(lv_event_t * e);
 void preencherSessao(lv_event_t * e);
 void finalizarSessao(lv_event_t * e);
 void confirmarTempo(lv_event_t * e);
@@ -39,20 +40,15 @@ void selecionarNivel(lv_event_t * e);
 typedef void (*ui_ip_text_fn)(char * out, size_t len);
 void ui_set_ip_text_provider(ui_ip_text_fn fn);
 
-// Escreve os nomes das redes, um por linha ("Zima\nOutra"), e retorna um número
-// que muda quando a lista muda (0 = lista ainda não carregada).
-typedef unsigned (*ui_wifi_list_fn)(char * out, size_t len);
-void ui_set_wifi_list_provider(ui_wifi_list_fn fn);
-
 // Lista os pacientes de /patients.csv
 typedef unsigned (*ui_patient_list_fn)(char * out, size_t len);
 void ui_set_patient_list_provider(ui_patient_list_fn fn);
 
-// Pede para conectar na rede escolhida (chamada pelo botão GETIP).
-typedef void (*ui_wifi_connect_fn)(const char * ssid);
-void ui_set_wifi_connect_handler(ui_wifi_connect_fn fn);
+// Pede para abrir o portal de configuração (botão Configurar Wi-Fi).
+typedef void (*ui_wifi_setup_fn)(void);
+void ui_set_wifi_setup_handler(ui_wifi_setup_fn fn);
 
-// Estado do Wi-Fi (1: conectado, 0: conectando, -1: falha)
+// Estado do Wi-Fi (1: conectado, 0: configurando, -1: desconectado)
 typedef int (*ui_wifi_status_fn)(void);
 void ui_set_wifi_status_provider(ui_wifi_status_fn fn);
 

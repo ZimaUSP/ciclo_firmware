@@ -3,7 +3,7 @@
 // LVGL version: 8.3.11
 // Project name: SquareLine_Project
 //
-// Alterado à mão (ver README): lista Wi-Fi, botao GETIP e fluxo de sessao com o ciclo.
+// Alterado à mão: configuração do Wi-Fi, botão GETIP e fluxo de sessão com o ciclo.
 // Se exportar de novo pelo SquareLine, refaça estas alterações.
 
 #include "ui.h"
@@ -13,9 +13,8 @@
 
 // Callbacks da interface
 static ui_ip_text_fn             ip_text_provider              = NULL;
-static ui_wifi_list_fn           wifi_list_provider            = NULL;
 static ui_patient_list_fn        patient_list_provider         = NULL;
-static ui_wifi_connect_fn        wifi_connect_handler          = NULL;
+static ui_wifi_setup_fn          wifi_setup_handler            = NULL;
 static ui_wifi_status_fn         wifi_status_provider          = NULL;
 static ui_cycle_ping_fn          cycle_ping_handler            = NULL;
 static ui_cycle_status_fn        cycle_status_provider         = NULL;
@@ -72,8 +71,6 @@ typedef enum {
 
 static getip_state_t getip_state = GETIP_IDLE;
 static lv_timer_t * ui_poll_timer = NULL;
-static unsigned shown_list_version = (unsigned)-1;
-static bool list_ready = false;
 static unsigned shown_patient_list_version = (unsigned)-1;
 static bool patient_list_ready = false;
 
@@ -164,16 +161,11 @@ static void ui_poll_update(lv_timer_t * timer)
 {
 	(void)timer;
 
-	// Lista de redes Wi-Fi do cartao
-	if (wifi_list_provider != NULL && ui_Dropdown2 != NULL) {
-		static char list[256];
-		unsigned version = wifi_list_provider(list, sizeof(list));
-		if (version != shown_list_version) {
-			shown_list_version = version;
-			list_ready = (version != 0 && list[0] != '\0');
-			if (version == 0) lv_dropdown_set_options(ui_Dropdown2, "Carregando...");
-			else if (!list_ready) lv_dropdown_set_options(ui_Dropdown2, "Sem redes no cartao");
-			else lv_dropdown_set_options(ui_Dropdown2, list);
+	if (ip_text_provider != NULL && ui_WifiStatus != NULL && lv_scr_act() == ui_Configuracoes) {
+		char text[48];
+		ip_text_provider(text, sizeof(text));
+		if (strcmp(lv_label_get_text(ui_WifiStatus), text) != 0) {
+			lv_label_set_text(ui_WifiStatus, text);
 		}
 	}
 
@@ -212,7 +204,7 @@ static void ui_poll_update(lv_timer_t * timer)
 			}
 		} else if (ws < 0) {
 			set_obj_bg(ui_Panel3, COLOR_RED);
-			set_label_text(ui_Label10, "Tentar novamente");
+			set_label_text(ui_Label10, "Wi-Fi indisponivel");
 			getip_state = GETIP_IDLE;
 		}
 	} else if (getip_state == GETIP_WAIT_PING && cycle_status_provider != NULL) {
@@ -225,7 +217,7 @@ static void ui_poll_update(lv_timer_t * timer)
 			getip_state = GETIP_IDLE;
 		} else if (cs < 0) {
 			set_obj_bg(ui_Panel3, COLOR_RED);
-			set_label_text(ui_Label10, "Tentar novamente");
+			set_label_text(ui_Label10, "Ciclo sem resposta");
 			getip_state = GETIP_IDLE;
 		}
 	}
@@ -298,21 +290,15 @@ void ui_set_ip_text_provider(ui_ip_text_fn fn)
 	ensure_ui_timer();
 }
 
-void ui_set_wifi_list_provider(ui_wifi_list_fn fn)
-{
-	wifi_list_provider = fn;
-	ensure_ui_timer();
-}
-
 void ui_set_patient_list_provider(ui_patient_list_fn fn)
 {
 	patient_list_provider = fn;
 	ensure_ui_timer();
 }
 
-void ui_set_wifi_connect_handler(ui_wifi_connect_fn fn)
+void ui_set_wifi_setup_handler(ui_wifi_setup_fn fn)
 {
-	wifi_connect_handler = fn;
+	wifi_setup_handler = fn;
 	ensure_ui_timer();
 }
 
@@ -582,12 +568,6 @@ void pedirIP(lv_event_t * e)
 	set_obj_bg(ui_Panel3, COLOR_BLUE);
 	set_label_text(ui_Label10, "Conectando ESPs...");
 
-	if (wifi_connect_handler != NULL && list_ready && ui_Dropdown2 != NULL) {
-		char ssid[64];
-		lv_dropdown_get_selected_str(ui_Dropdown2, ssid, sizeof(ssid));
-		wifi_connect_handler(ssid);
-	}
-
 	if (wifi_status_provider != NULL) {
 		getip_state = GETIP_WAIT_WIFI;
 	} else if (cycle_ping_handler != NULL && cycle_status_provider != NULL) {
@@ -598,6 +578,15 @@ void pedirIP(lv_event_t * e)
 		set_label_text(ui_Label10, "Tentar novamente");
 		getip_state = GETIP_IDLE;
 	}
+}
+
+void configurarWifi(lv_event_t * e)
+{
+	(void)e;
+	if (wifi_setup_handler == NULL || sessaoAtiva || start_ui_state != START_UI_IDLE) return;
+	wifi_setup_handler();
+	getip_state = GETIP_IDLE;
+	pedirIP(e);
 }
 
 void finalizarSessao(lv_event_t * e)

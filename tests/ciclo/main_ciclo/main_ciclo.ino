@@ -22,6 +22,8 @@
 #include "Memory.hpp"
 #include "Website.hpp"
 
+enum class Sentido { Padrao, Inverso };
+
 //******CONSTRUCTOR******//
 
 LiquidCrystal_I2C lcd(0x27, 16, 2);  // LCD lib
@@ -395,8 +397,12 @@ bool resetEncoderIfExceedsLimit() {
   return false;
 }
 
+double pulsosNoSentido(double deltaPulsos, Sentido sentido) {
+  return sentido == Sentido::Inverso ? -deltaPulsos : deltaPulsos;
+}
+
 // PID control
-void controlMotorSpeedWithPID() {
+void controlMotorSpeedWithPID(Sentido sentido) {
   output = PID_vel->computePID(actual_rpm, goal_rpm, 0.5); //, error, integrative_term, d_error);
   //Serial.print("; output: ");
   //Serial.print(output);
@@ -408,10 +414,18 @@ void controlMotorSpeedWithPID() {
   
   if (output < 0) {
     output = max(output, -(double)passive_pid_output_limit);
-    motorController->Set_R(-output);
+    if (sentido == Sentido::Inverso) {
+      motorController->Set_L(-output);
+    } else {
+      motorController->Set_R(-output);
+    }
   } else {
     output = min(output, (double)passive_pid_output_limit);
-    motorController->Set_L(output);
+    if (sentido == Sentido::Inverso) {
+      motorController->Set_R(output);
+    } else {
+      motorController->Set_L(output);
+    }
   }
   //Serial.println("---------------------------------------------------------------------------------------");
 }
@@ -422,7 +436,7 @@ void reset() {
   ESP.restart();
 }
 // Implemetation passive Mode (Criar Classe passivo para implementar esses controle e evitar de ter muita coisa na main)
-void passivo() {
+void passivo(Sentido sentido) {
   contador = 0;
   previous_time = 0;
   lcd_timer.reset();
@@ -444,7 +458,7 @@ void passivo() {
       //Serial.print("; dt: ");
       //Serial.print(dt);
       current_pulses = encoder->getPulses();
-      delta_pulses = current_pulses - last_pulses;
+      delta_pulses = pulsosNoSentido(current_pulses - last_pulses, sentido);
       double revolutions = delta_pulses/pulses_per_rev;
       actual_rpm = revolutions*(60000/dt); // Ao invés de dividir por sample_t, deve ser dividido pelo tempo que um loop demora
       //Serial.print("; Rpm: ");
@@ -468,7 +482,7 @@ void passivo() {
 
       last_pulses = current_pulses;
 
-      controlMotorSpeedWithPID();
+      controlMotorSpeedWithPID(sentido);
     } else {
       //Serial.print("; dt: ");
       //Serial.print(dt);
@@ -487,7 +501,7 @@ void disableResistance() {
     pwm_motor = 0;
 }
 
-void executarLogicaResistivo() {
+void executarLogicaResistivo(Sentido sentido) {
 
     //if (done)
     //  return;'
@@ -510,7 +524,7 @@ void executarLogicaResistivo() {
     }
 
 
-    resistivo();
+    resistivo(sentido);
     print_torque_results();
     delay(500);
     Serial.println("logica executada");
@@ -549,7 +563,7 @@ int selectResistanceLevel() {
     return level;
 }
 
-void resistivo() {
+void resistivo(Sentido sentido) {
     delay(200);
     contador = 0;
     // Resetar o array de torques
@@ -622,9 +636,10 @@ void resistivo() {
         double pulses = encoder->getPulses();
         pulse_change = pulses - previous_resistive_pulses;
         previous_resistive_pulses = pulses;
-        bool reverse_motion = pulse_change * resistive_forward_sign < 0;
+        const double session_pulses = pulsosNoSentido(pulse_change, sentido) * resistive_forward_sign;
+        bool reverse_motion = session_pulses < 0;
 
-        if (pulse_change * resistive_forward_sign > 0) {
+        if (session_pulses > 0) {
           if (forward_motion_samples < resistive_motion_samples) {
             forward_motion_samples++;
           }
@@ -660,7 +675,11 @@ void resistivo() {
           } else {
             pwm_motor = max(requested_pwm, pwm_motor - resistive_pwm_step_down);
           }
-          motorController->Set_R(pwm_motor);
+          if (sentido == Sentido::Inverso) {
+            motorController->Set_L(pwm_motor);
+          } else {
+            motorController->Set_R(pwm_motor);
+          }
         } else {
           if (now - last_forward_motion_time > resistive_stop_timeout) {
             forward_motion_samples = 0;
@@ -755,7 +774,7 @@ void print_torque_results() {
 
 // Implemetation normal Mode (Criar Classe normal para implementar esses controle e evitar de ter muita coisa na main)
 
-void normal() {
+void normal(Sentido sentido) {
   contador = 0;
   lcd_timer.reset();
   rpmTime.reset();
@@ -766,7 +785,7 @@ void normal() {
       current_pulses = encoder->getPulses();
       Serial.print("; current_pulses: ");
       Serial.print(current_pulses);
-      delta_pulses = current_pulses - last_pulses;
+      delta_pulses = pulsosNoSentido(current_pulses - last_pulses, sentido);
       Serial.print("; delta_pulses: ");
       Serial.print(delta_pulses);
       double revolutions = delta_pulses/pulses_per_rev;
@@ -794,6 +813,38 @@ void normal() {
     printTime();
   }
   saved->push_normal(tempo, lista_values, contador + 1);
+}
+
+Sentido selecionarSentido() {
+  Sentido sentido = Sentido::Padrao;
+  bool joystickCentralizado = false;
+
+  lcd.clear();
+  lcd.print("Sentido:");
+
+  while (btn->getPress()) {
+    delay(10);
+  }
+
+  do {
+    if (joy->middle()) {
+      joystickCentralizado = true;
+    } else if (joystickCentralizado && joy->left()) {
+      sentido = Sentido::Padrao;
+    } else if (joystickCentralizado && joy->right()) {
+      sentido = Sentido::Inverso;
+    }
+
+    lcd.setCursor(0, 1);
+    lcd.print(sentido == Sentido::Padrao ? "Padrao  " : "Inverso ");
+    delay(10);
+  } while (!btn->getPress());
+
+  while (btn->getPress()) {
+    delay(10);
+  }
+
+  return sentido;
 }
 
 void setMode() {
@@ -1122,6 +1173,8 @@ void setup() {
 }
 
 void loop() {
+  const bool modoExercicio = STATE == NORMAL || STATE == PASSIVE || STATE == FADE;
+  const Sentido sentido = modoExercicio ? selecionarSentido() : Sentido::Padrao;
 
   switch (STATE) {
     case PASSIVE:
@@ -1144,7 +1197,7 @@ void loop() {
         delay(500);
         return;
       }
-      passivo();
+      passivo(sentido);
       motorController->Set_L(0);
       // STATE = STAND_BY;
       lcd.clear();
@@ -1166,7 +1219,7 @@ void loop() {
       delay(500);
       lcd.clear();
 
-      normal();
+      normal(sentido);
 
       delay(500);
       reset();
@@ -1175,7 +1228,7 @@ void loop() {
     case FADE: //caso resistivo
       delay(100);
       motorController->Set_R(0);
-      executarLogicaResistivo();
+      executarLogicaResistivo(sentido);
       delay(2);
       lcd.clear();
       lcd.setCursor(0, 0);

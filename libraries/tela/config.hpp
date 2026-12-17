@@ -61,4 +61,8 @@
 #define SESSION_DATE        "08/12/2026"
 #define CYCLE_PING_TIMEOUT_MS 1600          // tempo limite do ping para o ciclo
 
+// Modelo de volta fixa: metros virtuais percorridos por volta completa do pedal
+// (2.0f = marcha leve de reabilitacao; 6.0f = padrao classico Monark/ACSM)
+#define DIST_PER_REV_M      2.0f
+
 #endif

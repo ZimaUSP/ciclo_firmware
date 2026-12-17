@@ -204,7 +204,6 @@ void reset() {
   ESP.restart();
 }
 
-<<<<<<< HEAD
 // Limpa o estado da sessão e volta para STAND_BY sem reiniciar a ESP (mantém Wi-Fi/ESP-NOW)
 void resetSessionState() {
   motorController->Set_L(0);
@@ -223,6 +222,7 @@ void resetSessionState() {
   contador = 0;
   previous_time = 0;
   previous_time_register = 0;
+  Espasmo = false;
   activeCmd = {};
   STATE = STAND_BY;
 }
@@ -237,11 +237,8 @@ void printTime() {
   lcd.print(t);
 }
 
-// Retorna false se a sessao foi cancelada
-=======
 // Implementacao do modo passivo, com deteccao de espasmo
 // Retorna false se a sessao foi cancelada pela tela
->>>>>>> refs/remotes/origin/implementacao_tela
 bool passivo() {
   contador = 0;
   previous_time = 0;
@@ -299,7 +296,7 @@ bool passivo() {
       if (dt_register > local_sample_t_register) {
         if (contador < MAX_SAMPLES) {
           lista_values[contador] = actual_rpm;
-          tempo[contador] = contador * sample_t;
+          tempo[contador] = lcd_timer.getTimePassed();
           contador++;
         }
         previous_time_register = rpmTime.getTimePassed();
@@ -359,30 +356,17 @@ bool passivo() {
   motorController->Set_L(0);
   motorController->Set_R(0);
 
-  saved->push_passivo(tempo, lista_values, contador);  // era contador + 1
-
   if (Espasmo) {
-    Serial.println("ESPASMO DETECTADO - sessao interrompida");
+    Serial.println("ESPASMO DETECTADO - sessao interrompida (nao salva)");
     lcd.clear();
     lcdPrintLine(0, "Espasmo!");
     lcdPrintLine(1, "Sessao parada");
-    while (!btn->getPress()) {  // espera o botão antes de seguir
-      delay(10);
-    }
+    delay(1500);
+    return false;
   }
+
+  saved->push_passivo(tempo, lista_values, contador);
   return true;
-}
-
-// Print stopwatch in LCD
-
-void printTime() {
-  lcd.setCursor(0, 0);
-  lcd.print("Duration: ");
-  sprintf(t, "%02d", lcd_timer.getMinutes());
-  lcd.print(t);
-  lcd.print(":");
-  sprintf(t, "%02d", lcd_timer.getSeconds());
-  lcd.print(t);
 }
 
 // Implementation resistivo mode
@@ -606,11 +590,12 @@ bool normal() {
       return false;
     }
 
-    if (rpmTime.getTimePassed() > sample_t_register) {
+    unsigned long dt = rpmTime.getTimePassed();
+    if (dt > (unsigned long)sample_t_register) {
       current_pulses = encoder->getPulses();
       delta_pulses = current_pulses - last_pulses;
       double revolutions = delta_pulses / pulses_per_rev;
-      actual_rpm = revolutions * (60000 / 400);
+      actual_rpm = revolutions * (60000.0 / dt);
 
       rpmTime.reset();
       last_pulses = current_pulses;
@@ -622,7 +607,7 @@ bool normal() {
       if (resetEncoderIfExceedsLimit()) continue;
       if (contador < MAX_SAMPLES) {
         lista_values[contador] = actual_rpm;
-        tempo[contador] = contador * sample_t;
+        tempo[contador] = lcd_timer.getTimePassed();
         contador++;
       }
     }
@@ -632,7 +617,7 @@ bool normal() {
     printTime();
   }
 
-  saved->push_normal(tempo, lista_values, contador + 1);
+  saved->push_normal(tempo, lista_values, contador);
   return true;
 }
 

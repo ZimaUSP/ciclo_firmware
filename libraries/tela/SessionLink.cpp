@@ -266,15 +266,24 @@ static uint8_t saveSession(SessionStore &store, uint8_t mode, const CtSample *s,
     float rpmSum = 0;
     for (int i = 0; i < total; i++) {
         rows[i] = {s[i].tempo_ms / 60000.0f, 0, 0, 0, 0};
-        if (mode == CT_MODE_RESISTIVO) rows[i].forcaOpositora = s[i].valor;
-        else { rows[i].rpm = s[i].valor; rpmSum += s[i].valor; }
+        if (mode == CT_MODE_RESISTIVO) {
+            rows[i].forcaOpositora = s[i].valor;
+        } else {
+            rows[i].rpm = s[i].valor;
+            rows[i].velocidade = s[i].valor * DIST_PER_REV_M * 0.06f; // km/h
+            rpmSum += s[i].valor;
+        }
     }
+    float rpmMedio = (mode == CT_MODE_RESISTIVO || total <= 0) ? 0.0f : (rpmSum / total);
+    float duracaoMin = (total > 0) ? (s[total - 1].tempo_ms / 60000.0f) : 0.0f;
+    float distanciaKm = (mode == CT_MODE_RESISTIVO) ? 0.0f : ((rpmMedio * duracaoMin * DIST_PER_REV_M) / 1000.0f);
+
     const char *modo = mode == CT_MODE_NORMAL ? "Normal" : mode == CT_MODE_RESISTIVO ? "Resistivo" : "Passivo";
     const char *data = SESSION_DATE;              // por enquanto fixa (config.hpp)
 
     char id[8];
     int numero;
-    if (!store.save(nome, modo, data, 0, mode == CT_MODE_RESISTIVO ? 0 : rpmSum / total,
+    if (!store.save(nome, modo, data, distanciaKm, rpmMedio,
                     rows, total, id, &numero)) {
         return CT_ACK_SD_ERROR;
     }

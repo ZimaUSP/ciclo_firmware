@@ -281,7 +281,7 @@ bool telaLinkAbortRequested() {
 void telaLinkConfirmAbort() {
     uint32_t reqId = 0;
     portENTER_CRITICAL(&stateMux);
-    reqId = abortRequestId;
+    reqId = (abortRequestId != 0) ? abortRequestId : activeRequestId;
     abortRequested = false;
     abortRequestId = 0;
     pendingAvailable = false;
@@ -330,9 +330,8 @@ static bool sendOldest(Memory *saved, uint8_t mode) {
     int size = pref.getBytesLength((String(old) + "_tempo").c_str()) / sizeof(int);
     pref.end();
 
-    // Ajusta quantidade de amostras validas
-    int validSamples = (mode == CT_MODE_RESISTIVO) ? size : (size - 1);
-    int total = min(validSamples, CT_MAX_SAMPLES);
+    // Todos os modos salvam exatamente 'contador' amostras validas
+    int total = min(size, CT_MAX_SAMPLES);
     if (total <= 0) {                                     // descarta sessao vazia
         saved->change_namespace(ns);
         saved->remove_old();

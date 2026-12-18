@@ -241,23 +241,28 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
     }
 }
 
-// Inicializa o ESP-NOW uma vez
 bool telaLinkBegin() {
     if (started) return true;
+    static uint32_t retryAt = 0;
+    const uint32_t now = millis();
+    if (static_cast<int32_t>(now - retryAt) < 0) return false;
+    retryAt = now + CT_INIT_RETRY_MS;
     if (!WiFi.mode(WIFI_STA)) return false;
     WiFi.setSleep(false);
-    bool ok = esp_now_init() == ESP_OK;
-    Serial.printf("ESP-NOW: %s (canal %d)\n", ok ? "ligado" : "falha ao ligar", (int)WiFi.channel());
-    if (ok) {
-        esp_now_register_recv_cb(onReceive);
-        esp_now_peer_info_t peer = {};
-        memcpy(peer.peer_addr, BROADCAST, 6);
-        peer.channel = 0;                                 // canal atual
-        peer.encrypt = false;
-        esp_now_add_peer(&peer);
-        started = true;
+    if (esp_now_init() != ESP_OK) {
+        Serial.println("ESP-NOW: falha ao iniciar");
+        return false;
     }
-    return ok;
+    esp_now_peer_info_t peer = {};                         // usa o canal atual
+    memcpy(peer.peer_addr, BROADCAST, 6);
+    if (esp_now_register_recv_cb(onReceive) != ESP_OK || esp_now_add_peer(&peer) != ESP_OK) {
+        esp_now_deinit();
+        Serial.println("ESP-NOW: falha ao registrar");
+        return false;
+    }
+    started = true;
+    Serial.println("ESP-NOW: buscando tela");
+    return true;
 }
 
 bool telaLinkTakeStartCommand(TelaSessionCommand *out) {
@@ -437,7 +442,7 @@ static void uploadNextSession(Memory *saved) {
 void telaLinkPoll(Memory *saved) {
     static uint32_t lastScanAt = 0;
     static uint32_t lastUploadAt = 0;
-    if (!started) return;
+    if (!telaLinkBegin()) return;
 
     uint32_t now = millis();
     portENTER_CRITICAL(&stateMux);

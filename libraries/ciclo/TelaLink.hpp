@@ -36,7 +36,7 @@ void telaLinkConfirmAbort();
 // Finaliza o estado da sessao
 void telaLinkFinishSession();
 
-// Pega o ultimo comando para mostrar no LCD
-void telaLinkGetLastCommand(char *out, size_t len);
+// A tela enviou um anúncio no canal atual recentemente.
+bool telaLinkConnected();
 
 #endif

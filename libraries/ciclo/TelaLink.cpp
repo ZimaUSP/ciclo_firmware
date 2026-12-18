@@ -35,29 +35,7 @@ static uint8_t  lastRejectedStatus = CT_START_INVALID;
 static bool abortRequested = false;
 static uint32_t abortRequestId = 0;
 
-static char lastCommand[17] = "Aguardando...";
-
 static CtSessionAck lastAck = {};
-
-static void setLastCommandLocked(const char *txt) {
-    strlcpy(lastCommand, txt, sizeof(lastCommand));
-}
-
-static void setLastCommand(const char *txt) {
-    portENTER_CRITICAL(&stateMux);
-    setLastCommandLocked(txt);
-    portEXIT_CRITICAL(&stateMux);
-}
-
-static const char *startStatusLabel(uint8_t status) {
-    switch (status) {
-        case CT_START_OK:         return "START_ACK: OK";
-        case CT_START_BUSY:       return "START_ACK: BUSY";
-        case CT_START_INVALID:    return "START_ACK: INV";
-        case CT_START_CAL_FAILED: return "START_ACK: CAL";
-        default:                  return "START_ACK: ERR";
-    }
-}
 
 static void sendStartAckPacket(uint32_t request_id, uint8_t status) {
     CtSessionStartAck ack = {CT_MAGIC, CT_VERSION, CT_SESSION_START_ACK, request_id, status};
@@ -93,11 +71,9 @@ static void handleStartPacket(const CtSessionStart *s) {
             // Reenvio do mesmo pedido
             sendNow = true;
             replyStatus = CT_START_OK;
-            setLastCommandLocked("START_ACK: OK");
         } else {
             sendNow = true;
             replyStatus = CT_START_BUSY;
-            setLastCommandLocked("START_ACK: BUSY");
         }
     } else if (linkState == TL_PENDING) {
         if (s->request_id != 0 && s->request_id == activeRequestId) {
@@ -106,20 +82,17 @@ static void handleStartPacket(const CtSessionStart *s) {
         } else {
             sendNow = true;
             replyStatus = CT_START_BUSY;
-            setLastCommandLocked("START_ACK: BUSY");
         }
     } else if (telaFound && !tuning) { // TL_IDLE
         if (s->request_id != 0 && s->request_id == lastRejectedId) {
             // Repete o erro do pedido recusado
             sendNow = true;
             replyStatus = lastRejectedStatus;
-            setLastCommandLocked(startStatusLabel(replyStatus));
         } else if (!validateStartParams(s)) {
             sendNow = true;
             replyStatus = CT_START_INVALID;
             lastRejectedId = s->request_id;
             lastRejectedStatus = CT_START_INVALID;
-            setLastCommandLocked("START_ACK: INV");
         } else {
             linkState = TL_PENDING;
             pendingAvailable = true;
@@ -131,7 +104,6 @@ static void handleStartPacket(const CtSessionStart *s) {
             activeRequestId = s->request_id;
             abortRequested = false;
             abortRequestId = 0;
-            setLastCommandLocked("CT_SESSION_START");
         }
     }
     portEXIT_CRITICAL(&stateMux);
@@ -151,11 +123,9 @@ static void handleAbortPacket(const CtSessionAbort *a) {
     portENTER_CRITICAL(&stateMux);
     if (linkState == TL_IDLE) {
         sendIdleNow = true;
-        setLastCommandLocked("ABORT_ACK: IDLE");
     } else if (a->request_id == 0 || a->request_id == activeRequestId) {
         abortRequested = true;
         abortRequestId = a->request_id;
-        setLastCommandLocked("CT_SESSION_ABORT");
     }
     portEXIT_CRITICAL(&stateMux);
 
@@ -209,7 +179,6 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
             if (len == (int)sizeof(CtPing)) {
                 CtPing pong = {CT_MAGIC, CT_VERSION, CT_PONG};
                 esp_err_t r = esp_now_send(BROADCAST, (const uint8_t *)&pong, sizeof(pong));
-                setLastCommand("CT_PING -> PONG");
                 Serial.printf("ESP-NOW: ping da tela recebido, resposta %s\n", r == ESP_OK ? "enviada" : "falhou");
             }
             break;
@@ -219,7 +188,6 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
                 const CtSessionAck *a = (const CtSessionAck *)data;
                 portENTER_CRITICAL(&stateMux);
                 lastAck = *a;
-                setLastCommandLocked(a->status == CT_ACK_SAVED ? "DATA_ACK: SAVED" : "DATA_ACK: ERR");
                 portEXIT_CRITICAL(&stateMux);
             }
             break;
@@ -293,7 +261,6 @@ void telaLinkRespondStart(uint32_t request_id, uint8_t status, uint32_t duration
         lastRejectedId = request_id;
         lastRejectedStatus = status;
     }
-    setLastCommandLocked(startStatusLabel(status));
     portEXIT_CRITICAL(&stateMux);
 
     sendStartAckPacket(request_id, status);
@@ -317,7 +284,6 @@ void telaLinkConfirmAbort() {
     pendingAvailable = false;
     linkState = TL_IDLE;
     activeRequestId = 0;
-    setLastCommandLocked("ABORT_ACK: STOP");
     portEXIT_CRITICAL(&stateMux);
 
     sendAbortAckPacket(reqId, CT_ABORT_STOPPED);
@@ -338,11 +304,11 @@ void telaLinkFinishSession() {
     portEXIT_CRITICAL(&stateMux);
 }
 
-void telaLinkGetLastCommand(char *out, size_t len) {
-    if (!out || len == 0) return;
+bool telaLinkConnected() {
     portENTER_CRITICAL(&stateMux);
-    strlcpy(out, lastCommand, len);
+    bool connected = telaFound && !tuning && millis() - lastBeaconAt <= CT_LINK_TIMEOUT_MS;
     portEXIT_CRITICAL(&stateMux);
+    return connected;
 }
 
 // Envia a sessao mais antiga do modo
@@ -362,7 +328,7 @@ static bool sendOldest(Memory *saved, uint8_t mode) {
     // Todos os modos salvam exatamente 'contador' amostras validas
     int total = min(size, CT_MAX_SAMPLES);
     if (total <= 0 || requestId == 0 || valueBytes != size * sizeof(double)) {
-        setLastCommand("Erro na sessao");
+        Serial.println("ESP-NOW: erro nos dados da sessao");
         return false;
     }
 

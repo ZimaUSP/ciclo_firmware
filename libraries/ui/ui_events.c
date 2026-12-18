@@ -30,6 +30,7 @@ static ui_session_patient_fn     session_patient_provider      = NULL;
 #define COLOR_BLUE           0x3A3AF9    // carregando
 #define COLOR_GREEN          0x1E9E4A    // sucesso
 #define COLOR_RED            0xE53935    // erro
+#define COLOR_SEARCHING      0xB45309    // procurando o ciclo
 #define COLOR_LEVEL_DEFAULT  0x2196F3    // cor padrao dos niveis
 #define COLOR_FINISH_DEFAULT 0xF51536    // cor padrao do botao Finalizar
 
@@ -151,12 +152,22 @@ static void voltarParaInicio(void)
 static void atualizarSessaoDoCiclo(void)
 {
 	if (cycle_session_provider == NULL) return;
+	static bool cicloJaRespondeu = false;
 	CtStatus status;
 	sessaoSemSinal = !cycle_session_provider(&status);
-	const char * text = sessaoSemSinal ? "Ciclo sem resposta" :
-	                    status.state == CT_STATE_PREPARING ? "Preparando sessao..." : "";
+	if (!sessaoSemSinal) cicloJaRespondeu = true;
+	const char * text;
+	uint32_t color;
+	if (sessaoSemSinal) {
+		text = cicloJaRespondeu ? "Ciclo sem resposta" : "Procurando ciclo...";
+		color = cicloJaRespondeu ? COLOR_RED : COLOR_SEARCHING;
+	} else {
+		text = status.state == CT_STATE_PREPARING ? "Preparando sessao..." : "Ciclo conectado";
+		color = COLOR_GREEN;
+	}
 	if (ui_StatusCiclo != NULL && strcmp(lv_label_get_text(ui_StatusCiclo), text) != 0) {
 		lv_label_set_text(ui_StatusCiclo, text);
+		lv_obj_set_style_text_color(ui_StatusCiclo, lv_color_hex(color), LV_PART_MAIN);
 	}
 	if (sessaoSemSinal) return;
 

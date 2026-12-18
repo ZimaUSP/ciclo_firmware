@@ -623,10 +623,9 @@ void waitForCommand() {
     if (now - lastRefresh >= 250) {
       lastRefresh = now;
       char line0[17];
-      char line1[17];
 
       snprintf(line0, sizeof(line0), "ESP-NOW canal %d", WiFi.channel());
-      telaLinkGetLastCommand(line1, sizeof(line1));
+      const char *line1 = telaLinkConnected() ? "Tela conectada" : "Buscando tela...";
 
       if (strcmp(line0, lastLine0) != 0) {
         lcdPrintLine(0, line0);

@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include "Memory.hpp"
-#include "CicloTelaProtocol.h"
+#include <CicloTelaProtocol.h>
 
 struct TelaSessionCommand {
     uint32_t request_id;
@@ -18,15 +18,14 @@ struct TelaSessionCommand {
 
 // Inicializa o ESP-NOW
 bool telaLinkBegin();
+void telaLinkPoll(Memory *saved);
 
 // Envia sessoes pendentes para a tela
-void telaLinkSendPending(Memory *saved);
-
 // Conferir se o comando 'iniciar sessao' foi recebido
 bool telaLinkTakeStartCommand(TelaSessionCommand *out);
 
 // Envia confirmacao de inicio da sessao
-void telaLinkRespondStart(uint32_t request_id, uint8_t status);
+void telaLinkRespondStart(uint32_t request_id, uint8_t status, uint32_t duration_ms = 0);
 
 // Conferir se o comando de cancelar foi recebido
 bool telaLinkAbortRequested();

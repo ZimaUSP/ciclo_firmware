@@ -34,19 +34,21 @@ class Memory {
 
         void read(double* dataRetrieve, const char* key);
 
-        void remove_old();
+        bool remove_old();
 
         String printalgo(int n);
 
-        void push(int* tempo, double* lista_values, int size);
+        bool push(int* tempo, double* lista_values, int size, uint32_t requestId = 0);
+        static const char * trackedNamespace(uint8_t mode);
+        int pending() const;
 
         void get(int n, int* tempo, double* lista_values);
 
-        void push_resistivo(int* tempo, double* lista_values, int size);
+        void push_resistivo(int* tempo, double* lista_values, int size, uint32_t requestId = 0);
 
-        void push_normal(int* tempo, double* lista_values, int size);
+        void push_normal(int* tempo, double* lista_values, int size, uint32_t requestId = 0);
 
-        void push_passivo(int* tempo, double* lista_values, int size);
+        void push_passivo(int* tempo, double* lista_values, int size, uint32_t requestId = 0);
 
         void get_resistivo(int n, int* tempo, double* lista_values);
         

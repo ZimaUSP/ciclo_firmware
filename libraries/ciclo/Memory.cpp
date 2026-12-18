@@ -12,6 +12,7 @@
 
 
 #include "Memory.hpp"
+#include <CicloTelaProtocol.h>
 #include "config.hpp"
 
 /*****************************************
@@ -49,10 +50,18 @@ void Memory::change_namespace(const char *new_name_spc) {
         this->next = this->old;
         pref.putInt("next", this->next);
     }
-    while( this->next > this->old + N_SESSIONS ) {//if there is conflict between new number of sessions and old one
-        remove_old();
-    }
     pref.end();
+}
+
+const char *Memory::trackedNamespace(uint8_t mode) {
+    // Não usa as filas antigas, que não têm associação com o paciente.
+    if (mode == CT_MODE_NORMAL) return "ct_normal";
+    if (mode == CT_MODE_RESISTIVO) return "ct_resistivo";
+    return "ct_passivo";
+}
+
+int Memory::pending() const {
+    return next - old;
 }
 
 void Memory::write(int* dataStore, const char* key, int size) {
@@ -95,29 +104,33 @@ void Memory::read(double* dataRetrieve, const char* key) {
     pref.end();
 }
 
-void Memory::remove_old() {
+bool Memory::remove_old() {
     Preferences pref;
-    pref.begin(this->name_spc, false);
+    if (old >= next || !pref.begin(this->name_spc, false) ||
+        pref.putInt("old", old + 1) != sizeof(old)) return false;
     String str = String(this->old);
     pref.remove((str+"_values").c_str());
     pref.remove((str+"_tempo").c_str());
-    this->old = this->old+1;
-    pref.putInt("old", this->old);
-    pref.end();
+    pref.remove((str+"_req").c_str());
+    old++;
+    return true;
 }
 
-void Memory::push(int* tempo, double* lista_values, int size) {
+bool Memory::push(int* tempo, double* lista_values, int size, uint32_t requestId) {
+    if (size <= 0 || pending() >= N_SESSIONS) return false;
     Preferences pref;
-    pref.begin(this->name_spc, false);
+    if (!pref.begin(this->name_spc, false)) return false;
     String str = String(this->next);
-    write(tempo, (str+"_tempo").c_str(), size);
-    write(lista_values, (str+"_values").c_str(), size);
-    this->next = this->next+1;
-    pref.putInt("next", this->next);
-    while(this->old < this->next - N_SESSIONS) {
-        remove_old();   
+    size_t timeBytes = sizeof(*tempo) * size;
+    size_t valueBytes = sizeof(*lista_values) * size;
+    if (pref.putUInt((str+"_req").c_str(), requestId) != sizeof(requestId) ||
+        pref.putBytes((str+"_tempo").c_str(), tempo, timeBytes) != timeBytes ||
+        pref.putBytes((str+"_values").c_str(), lista_values, valueBytes) != valueBytes ||
+        pref.putInt("next", this->next + 1) != sizeof(this->next)) {
+        return false;
     }
-    pref.end();
+    this->next++;
+    return true;
 }
 
  String Memory::printalgo(int n){
@@ -131,19 +144,19 @@ void Memory::get(int n, int* tempo, double* lista_values) {
     read(tempo, (str+"_tempo").c_str());
 }
 
-void Memory::push_resistivo(int* tempo, double* lista_values, int size) {
+void Memory::push_resistivo(int* tempo, double* lista_values, int size, uint32_t requestId) {
     change_namespace("resistivo");
-    push(tempo, lista_values, size);
+    push(tempo, lista_values, size, requestId);
 }
 
-void Memory::push_normal(int* tempo, double* lista_values, int size) {
+void Memory::push_normal(int* tempo, double* lista_values, int size, uint32_t requestId) {
     change_namespace("normal");
-    push(tempo, lista_values, size);
+    push(tempo, lista_values, size, requestId);
 }
 
-void Memory::push_passivo(int* tempo, double* lista_values, int size) {
+void Memory::push_passivo(int* tempo, double* lista_values, int size, uint32_t requestId) {
     change_namespace("passivo");
-    push(tempo, lista_values, size);
+    push(tempo, lista_values, size, requestId);
 }
 
 void Memory::get_resistivo(int n, int* tempo, double* lista_values) {

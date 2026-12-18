@@ -53,9 +53,7 @@
 #define WIFI_SETUP_AP       "CicloTela"      // rede do portal WiFiManager
 
 // ---------------- Sessões do ciclo ----------------
-// Por enquanto toda sessão recebida vai para este paciente, com esta data.
-// Quando a UI tiver a seção de nome/data, ela chama SessionLink::setPatient().
-#define SESSION_PATIENT     "test_paciente"
+// A tela seleciona o paciente de cada sessão; a data ainda é fixa.
 #define SESSION_DATE        "08/12/2026"
 #define CYCLE_PING_TIMEOUT_MS 1600          // tempo limite do ping para o ciclo
 

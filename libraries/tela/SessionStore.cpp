@@ -24,20 +24,37 @@ void SessionStore::lock()   { if (mutex) xSemaphoreTake(mutex, portMAX_DELAY); }
 void SessionStore::unlock() { if (mutex) xSemaphoreGive(mutex); }
 
 // ---------------------------------------------------------------------
-static String readAll(const String &p) {
-    File f = SD.open(p, FILE_READ);
-    if (!f) return String();
-    String s = f.readString();
-    f.close();
-    return s;
-}
-
 static bool writeAll(const String &p, const String &content) {
     File f = SD.open(p, FILE_WRITE);
     if (!f) return false;
     size_t n = f.print(content);
     f.close();
     return n == content.length();
+}
+
+static bool readExisting(const String &path, String &text) {
+    if (!SD.exists(path)) return true;
+    File f = SD.open(path, FILE_READ);
+    if (!f || f.isDirectory()) return false;
+    size_t remaining = f.size();
+    if (!text.reserve(remaining)) return false;
+    // Stream::readString() espera o timeout no EOF, atrasando o ACK ao ciclo.
+    char buffer[128];
+    while (remaining > 0) {
+        size_t chunk = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+        if (f.read(reinterpret_cast<uint8_t *>(buffer), chunk) != chunk ||
+            !text.concat(buffer, chunk)) return false;
+        remaining -= chunk;
+    }
+    return true;
+}
+
+static bool replaceFile(const String &file, const String &tmp, const String &content) {
+    if (!writeAll(tmp, content)) {
+        SD.remove(tmp);
+        return false;
+    }
+    return (!SD.exists(file) || SD.remove(file)) && SD.rename(tmp, file);
 }
 
 // Campo i (0 = primeiro) de uma linha separada por vírgulas, sem espaços nas pontas
@@ -73,13 +90,40 @@ static int modeColumn(const char *modo) {
 }
 
 // ---------------------------------------------------------------------
-void SessionStore::recoverLocked() {
-    String csv = path("/patients.csv");
-    String tmp = path("/patients.tmp");
-    if (SD.exists(tmp)) {
-        if (SD.exists(csv)) SD.remove(tmp);      // a troca não começou: descarta o tmp
-        else SD.rename(tmp, csv);               // desligou entre apagar e renomear
-    }
+bool SessionStore::recoverLocked() {
+    return recoverFile(path("/patients.csv"), path("/patients.tmp"));
+}
+
+bool SessionStore::recoverFile(const String &csv, const String &tmp) {
+    if (!SD.exists(tmp)) return true;
+    return SD.exists(csv) ? SD.remove(tmp) : SD.rename(tmp, csv);
+}
+
+bool SessionStore::rememberPatient(uint32_t requestId, const char *nome) {
+    String name = cleanName(nome);
+    if (!requestId || !name.length()) return false;
+    lock();
+    SD.mkdir(path("/requests"));
+    String file = path("/requests/") + requestId + ".txt";
+    String tmp = file + ".tmp";
+    bool ok = !SD.exists(file) && replaceFile(file, tmp, name);
+    unlock();
+    return ok;
+}
+
+String SessionStore::patientFor(uint32_t requestId) {
+    lock();
+    String name;
+    if (!readExisting(path("/requests/") + requestId + ".txt", name)) name = "";
+    unlock();
+    return name;
+}
+
+void SessionStore::forgetPatient(uint32_t requestId) {
+    lock();
+    String base = path("/requests/") + requestId;
+    if (!SD.exists(base + ".result")) SD.remove(base + ".txt");
+    unlock();
 }
 
 void SessionStore::recover() {
@@ -91,19 +135,20 @@ void SessionStore::recover() {
 bool SessionStore::save(const char *nome, const char *modo, const char *data,
                         float distancia, float rpm,
                         const SessionRow *rows, int count,
-                        char *idOut, int *numeroOut) {
+                        char *idOut, int *numeroOut, uint32_t requestId) {
     int column = modeColumn(modo);
     String name = cleanName(nome);
     if (column < 0 || name.length() == 0 || count <= 0) return false;
 
     lock();
-    recoverLocked();
+    if (!recoverLocked()) { unlock(); return false; }
     if (root.length()) SD.mkdir(root);
     SD.mkdir(path("/patients"));
     SD.mkdir(path("/sessions"));
 
     // 1. Paciente: procura o nome; se não achar, monta um id novo
-    String patients = readAll(path("/patients.csv"));
+    String patients;
+    if (!readExisting(path("/patients.csv"), patients)) { unlock(); return false; }
     if (patients.length() == 0) patients = PATIENTS_HEADER;
     if (!patients.endsWith("\n")) patients += "\n";
 
@@ -125,7 +170,7 @@ bool SessionStore::save(const char *nome, const char *modo, const char *data,
 
     bool newPatient = (id.length() == 0);
     if (newPatient) {
-        if (maxId >= 0xFFFF) { unlock(); return false; }    // acabaram os ids
+        if (requestId || maxId >= 0xFFFF) { unlock(); return false; }
         char hex[8];
         snprintf(hex, sizeof(hex), "%04lX", maxId + 1);
         id = hex;
@@ -133,47 +178,74 @@ bool SessionStore::save(const char *nome, const char *modo, const char *data,
 
     // 2. Número da sessão
     String patientFile = path("/patients/") + id + ".csv";
-    String sessionsList = readAll(patientFile);
+    String patientTmp = patientFile + ".tmp";
+    String sessionsList;
+    if (!recoverFile(patientFile, patientTmp) || !readExisting(patientFile, sessionsList)) {
+        unlock();
+        return false;
+    }
+    String receipt = path("/requests/") + requestId + ".result";
+    String reservation;
+    if (requestId && !readExisting(receipt, reservation)) { unlock(); return false; }
+    int reserved = field(reservation, 1).toInt();
+    if (reservation.length() && (field(reservation, 0) != id || reserved <= 0)) {
+        unlock();
+        return false;
+    }
     int numero = 1;
+    int existingNumber = 0;
+    int totals[5] = {};
     pos = sessionsList.indexOf('\n') + 1;
     while (pos > 0 && pos < (int)sessionsList.length()) {
         int end = sessionsList.indexOf('\n', pos);
         if (end < 0) end = sessionsList.length();
-        int n = field(sessionsList.substring(pos, end), 0).toInt();
+        String line = sessionsList.substring(pos, end);
+        int n = field(line, 0).toInt();
         if (n >= numero) numero = n + 1;
+        int mode = modeColumn(field(line, 3).c_str());
+        if (n > 0 && mode >= 2) totals[mode]++;
+        if (reserved > 0 && n == reserved) existingNumber = n;
         pos = end + 1;
     }
+    if (reserved > 0) numero = reserved;
 
     // 3. Curva da sessão
     String sessionFile = path("/sessions/") + id + "_" + numero + ".csv";
-    File f = SD.open(sessionFile, FILE_WRITE);
-    bool ok = (bool)f;
-    if (ok) {
-        f.print(SESSION_HEADER);
+    if (!reserved) {
+        // Um arquivo já criado reserva o número mesmo antes de entrar no índice.
+        while (SD.exists(sessionFile)) {
+            sessionFile = path("/sessions/") + id + "_" + ++numero + ".csv";
+        }
+        if (requestId && (!writeAll(sessionFile, "") ||
+            !replaceFile(receipt, receipt + ".tmp", id + "," + numero))) {
+            unlock();
+            return false;
+        }
+    }
+    bool ok = true;
+    if (!existingNumber || !SD.exists(sessionFile)) {
+        File f = SD.open(sessionFile, FILE_WRITE);
+        ok = f && f.print(SESSION_HEADER) == strlen(SESSION_HEADER);
         char line[96];
-        for (int i = 0; i < count; i++) {
+        for (int i = 0; ok && i < count; i++) {
             snprintf(line, sizeof(line), "%.2f,%.1f,%.1f,%.1f,%.1f\n",
                      rows[i].tempo, rows[i].rpm, rows[i].velocidade,
                      rows[i].forcaAssistiva, rows[i].forcaOpositora);
-            f.print(line);
+            ok = f.print(line) == strlen(line);
         }
-        f.close();
+        if (f) f.close();
     }
 
     // 4. Linha da sessão na lista do paciente
-    if (ok) {
-        bool exists = SD.exists(patientFile);
-        File p = SD.open(patientFile, exists ? FILE_APPEND : FILE_WRITE);
-        ok = (bool)p;
-        if (ok) {
-            if (!exists) p.print(PATIENT_SESSIONS_HEADER);
-            else if (sessionsList.length() && !sessionsList.endsWith("\n")) p.print("\n");
-            char line[96];
-            const char *modeName = column == 2 ? "Normal" : column == 3 ? "Resistivo" : "Passivo";
-            snprintf(line, sizeof(line), "%d,%.1f,%.0f,%s,%s\n", numero, distancia, rpm, modeName, data);
-            p.print(line);
-            p.close();
-        }
+    if (ok && !existingNumber) {
+        if (sessionsList.isEmpty()) sessionsList = PATIENT_SESSIONS_HEADER;
+        if (!sessionsList.endsWith("\n")) sessionsList += "\n";
+        char line[96];
+        snprintf(line, sizeof(line), "%d,%.1f,%.0f,%s,%s\n",
+                 numero, distancia, rpm, modo, data);
+        sessionsList += line;
+        ok = replaceFile(patientFile, patientTmp, sessionsList);
+        totals[column]++;
     }
 
     // 5. patients.csv: contador do modo (+ o paciente, se for novo)
@@ -190,7 +262,7 @@ bool SessionStore::save(const char *nome, const char *modo, const char *data,
             if (!first && field(line, 1).equalsIgnoreCase(id)) {
                 String cols[5];
                 for (int i = 0; i < 5; i++) cols[i] = field(line, i);
-                cols[column] = String(cols[column].toInt() + 1);
+                for (int i = 2; i < 5; i++) cols[i] = String(totals[i]);
                 line = cols[0] + "," + cols[1] + "," + cols[2] + "," + cols[3] + "," + cols[4];
             }
             if (line.length() || !first) updated += line + "\n";
@@ -199,11 +271,7 @@ bool SessionStore::save(const char *nome, const char *modo, const char *data,
         }
         String csv = path("/patients.csv");
         String tmp = path("/patients.tmp");
-        ok = writeAll(tmp, updated);
-        if (ok) {
-            SD.remove(csv);
-            ok = SD.rename(tmp, csv);
-        }
+        ok = replaceFile(csv, tmp, updated);
     }
     unlock();
 

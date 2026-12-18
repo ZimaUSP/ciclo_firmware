@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <CicloTelaProtocol.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -62,15 +63,16 @@ void ui_set_cycle_check(ui_cycle_ping_fn ping, ui_cycle_status_fn status);
 typedef void (*ui_session_start_fn)(uint8_t mode, uint8_t duration_min, uint8_t param, bool reverse);
 typedef int  (*ui_session_status_fn)(void);
 typedef void (*ui_session_abort_fn)(void);
-typedef uint32_t (*ui_session_saved_count_fn)(void);
 typedef void (*ui_patient_set_fn)(const char * nome);
+typedef bool (*ui_cycle_session_fn)(CtStatus *status);
+typedef void (*ui_session_patient_fn)(uint32_t id, char *out, size_t len);
 
 void ui_set_session_handlers(ui_session_start_fn start,
                              ui_session_status_fn start_status,
                              ui_session_abort_fn abort_fn,
                              ui_session_status_fn abort_status,
-                             ui_session_saved_count_fn saved_count,
                              ui_patient_set_fn set_patient);
+void ui_set_session_recovery(ui_cycle_session_fn status, ui_session_patient_fn patient);
 
 #ifdef __cplusplus
 } /*extern "C"*/

@@ -11,6 +11,7 @@ lv_obj_t * ui_Dropdown1 = NULL;
 lv_obj_t * ui_Label5 = NULL;
 lv_obj_t * ui_Button1 = NULL;
 lv_obj_t * ui_Label6 = NULL;
+lv_obj_t * ui_StatusCiclo = NULL;
 lv_obj_t * ui_Image2 = NULL;
 lv_obj_t * ui_Image1 = NULL;
 // event funtions
@@ -96,6 +97,10 @@ void ui_Inicio_screen_init(void)
     lv_obj_set_align(ui_Label6, LV_ALIGN_CENTER);
     lv_label_set_text(ui_Label6, "Configuracoes");
 
+    ui_StatusCiclo = lv_label_create(ui_Inicio);
+    lv_label_set_text(ui_StatusCiclo, "");
+    lv_obj_align(ui_StatusCiclo, LV_ALIGN_CENTER, 0, 35);
+
     ui_Image2 = lv_img_create(ui_Inicio);
     lv_img_set_src(ui_Image2, &ui_img_zima_png);
     lv_obj_set_width(ui_Image2, LV_SIZE_CONTENT);   /// 1
@@ -134,6 +139,7 @@ void ui_Inicio_screen_destroy(void)
     ui_Label5 = NULL;
     ui_Button1 = NULL;
     ui_Label6 = NULL;
+    ui_StatusCiclo = NULL;
     ui_Image2 = NULL;
     ui_Image1 = NULL;
 

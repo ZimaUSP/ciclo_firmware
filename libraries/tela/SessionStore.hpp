@@ -13,7 +13,8 @@
  *   3. Grava a curva em sessions/<id>_<numero>.csv (tempo,rpm,velocidade,
  *      forcaAssistiva,forcaOpositora).
  *   4. Acrescenta "numero,distancia,rpm,modo,data" em patients/<id>.csv.
- *   5. Soma 1 no contador do modo em patients.csv (e inclui o paciente, se novo).
+ *      O número reservado para cada pedido fica em um recibo fora dos CSVs.
+ *   5. Atualiza os contadores em patients.csv (e inclui o paciente, se novo).
  *      patients.csv é reescrito em patients.tmp e só então substitui o original;
  *      recover() termina a troca se a placa desligou no meio.
  *
@@ -41,7 +42,8 @@ class SessionStore {
         String path(const char *rel);
         void lock();
         void unlock();
-        void recoverLocked();
+        bool recoverLocked();
+        bool recoverFile(const String &file, const String &tmp);
 
     public:
         SessionStore(const char *root = "", SemaphoreHandle_t mutex = NULL);
@@ -50,6 +52,9 @@ class SessionStore {
 
         // Termina uma troca de patients.csv interrompida. save() já chama.
         void recover();
+        bool rememberPatient(uint32_t requestId, const char *name);
+        String patientFor(uint32_t requestId);
+        void forgetPatient(uint32_t requestId);
 
         // modo: "Normal", "Resistivo" ou "Passivo". data: "DD/MM/AAAA".
         // Retorna false se não conseguiu gravar. idOut (>= 8 bytes) e numeroOut
@@ -57,7 +62,7 @@ class SessionStore {
         bool save(const char *nome, const char *modo, const char *data,
                   float distancia, float rpm,
                   const SessionRow *rows, int count,
-                  char *idOut = NULL, int *numeroOut = NULL);
+                  char *idOut = NULL, int *numeroOut = NULL, uint32_t requestId = 0);
 };
 
 #endif

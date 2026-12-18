@@ -14,6 +14,7 @@ extern "C" {
 extern void ui_Inicio_screen_init(void);
 extern void ui_Inicio_screen_destroy(void);
 extern lv_obj_t * ui_Inicio;
+extern lv_obj_t * ui_StatusCiclo;
 extern lv_obj_t * ui_Panel1;
 extern void ui_event_Dropdown1(lv_event_t * e);
 extern lv_obj_t * ui_Dropdown1;

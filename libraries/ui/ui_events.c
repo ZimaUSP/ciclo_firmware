@@ -23,8 +23,9 @@ static ui_session_start_fn       session_start_handler         = NULL;
 static ui_session_status_fn      session_start_status_provider = NULL;
 static ui_session_abort_fn       session_abort_handler         = NULL;
 static ui_session_status_fn      session_abort_status_provider = NULL;
-static ui_session_saved_count_fn session_saved_count_provider  = NULL;
 static ui_patient_set_fn         patient_set_handler           = NULL;
+static ui_cycle_session_fn       cycle_session_provider        = NULL;
+static ui_session_patient_fn     session_patient_provider      = NULL;
 
 // Cores dos botoes
 #define COLOR_BLUE           0x3A3AF9    // carregando
@@ -34,12 +35,6 @@ static ui_patient_set_fn         patient_set_handler           = NULL;
 #define COLOR_FINISH_DEFAULT 0xF51536    // cor padrao do botao Finalizar
 
 #define ERROR_RETURN_DELAY_MS        2000U
-#define NATURAL_END_FALLBACK_MS      6000U
-
-// Modos do protocolo
-#define PROTO_MODE_NORMAL    0
-#define PROTO_MODE_RESISTIVO 1
-#define PROTO_MODE_PASSIVO   2
 
 static void set_obj_bg(lv_obj_t * obj, uint32_t color)
 {
@@ -114,9 +109,8 @@ typedef enum {
 } abort_ui_state_t;
 
 static bool sessaoAtiva = false;
-static bool limiteAtingido = false;
-static uint32_t limiteAtingidoAt = 0;
-static uint32_t savedCountAtStart = 0;
+static bool sessaoSemSinal = false;
+static uint32_t sessaoId = 0;
 static abort_ui_state_t abort_ui_state = ABORT_UI_IDLE;
 static uint32_t abort_error_at = 0;
 
@@ -152,8 +146,42 @@ static void voltarParaInicio(void)
 {
 	pararTimerSessao();
 	sessaoAtiva = false;
-	limiteAtingido = false;
+	sessaoId = 0;
 	_ui_screen_change(&ui_Inicio, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_Inicio_screen_init);
+}
+
+static void atualizarSessaoDoCiclo(void)
+{
+	if (cycle_session_provider == NULL) return;
+	CtStatus status;
+	sessaoSemSinal = !cycle_session_provider(&status);
+	const char * text = sessaoSemSinal ? "Ciclo sem resposta" :
+	                    status.state == CT_STATE_PREPARING ? "Preparando sessao..." : "";
+	if (ui_StatusCiclo != NULL && strcmp(lv_label_get_text(ui_StatusCiclo), text) != 0) {
+		lv_label_set_text(ui_StatusCiclo, text);
+	}
+	if (sessaoSemSinal) return;
+
+	if (status.state == CT_STATE_IDLE && sessaoAtiva) {
+		voltarParaInicio();
+	}
+	if (status.state != CT_STATE_RUNNING || start_ui_state != START_UI_IDLE) return;
+
+	uint32_t total = (uint32_t)status.duration_min * 60000U;
+	inicioSessao = lv_tick_get() - (total - (status.remaining_ms < total ? status.remaining_ms : total));
+	if (sessaoAtiva && sessaoId == status.request_id) return;
+
+	sessaoAtiva = true;
+	sessaoId = status.request_id;
+	tempoMinutos = status.duration_min;
+	sentidoInverso = status.direction == CT_DIRECTION_REVERSE;
+	modoAtual = status.mode == CT_MODE_PASSIVO ? "Passivo" :
+	            status.mode == CT_MODE_RESISTIVO ? "Resistivo" : "Normal";
+	pacienteAtual[0] = '\0';
+	if (session_patient_provider != NULL) {
+		session_patient_provider(sessaoId, pacienteAtual, sizeof(pacienteAtual));
+	}
+	_ui_screen_change(&ui_Sessao, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_Sessao_screen_init);
 }
 
 // Timer de atualizacao da interface
@@ -228,9 +256,6 @@ static void ui_poll_update(lv_timer_t * timer)
 		if (st > 0) {
 			restaurarBotaoInicio();
 			start_ui_state = START_UI_IDLE;
-			sessaoAtiva = true;
-			limiteAtingido = false;
-			_ui_screen_change(&ui_Sessao, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_Sessao_screen_init);
 		} else if (st < 0) {
 			set_obj_bg(start_active_btn, COLOR_RED);
 			set_label_text(start_active_lbl, "Erro ao iniciar");
@@ -241,7 +266,7 @@ static void ui_poll_update(lv_timer_t * timer)
 		if (lv_tick_elaps(start_error_at) >= ERROR_RETURN_DELAY_MS) {
 			restaurarBotaoInicio();
 			start_ui_state = START_UI_IDLE;
-			voltarParaInicio();
+			if (cycle_session_provider == NULL) voltarParaInicio();
 		}
 	}
 
@@ -251,7 +276,6 @@ static void ui_poll_update(lv_timer_t * timer)
 		if (st > 0) {
 			restaurarBotaoFinalizar();
 			abort_ui_state = ABORT_UI_IDLE;
-			voltarParaInicio();
 		} else if (st < 0) {
 			set_obj_bg(ui_Button11, COLOR_RED);
 			set_label_text(ui_Label28, "Sem resposta");
@@ -262,19 +286,10 @@ static void ui_poll_update(lv_timer_t * timer)
 		if (lv_tick_elaps(abort_error_at) >= ERROR_RETURN_DELAY_MS) {
 			restaurarBotaoFinalizar();
 			abort_ui_state = ABORT_UI_IDLE;
-			voltarParaInicio();
 		}
 	}
 
-	// Volta para o inicio quando a sessao termina
-	if (sessaoAtiva && abort_ui_state == ABORT_UI_IDLE) {
-		if (session_saved_count_provider != NULL &&
-		    session_saved_count_provider() != savedCountAtStart) {
-			voltarParaInicio();
-		} else if (limiteAtingido && lv_tick_elaps(limiteAtingidoAt) >= NATURAL_END_FALLBACK_MS) {
-			voltarParaInicio();
-		}
-	}
+	atualizarSessaoDoCiclo();
 }
 
 static void ensure_ui_timer(void)
@@ -319,15 +334,20 @@ void ui_set_session_handlers(ui_session_start_fn start,
                              ui_session_status_fn start_status,
                              ui_session_abort_fn abort_fn,
                              ui_session_status_fn abort_status,
-                             ui_session_saved_count_fn saved_count,
                              ui_patient_set_fn set_patient)
 {
 	session_start_handler = start;
 	session_start_status_provider = start_status;
 	session_abort_handler = abort_fn;
 	session_abort_status_provider = abort_status;
-	session_saved_count_provider = saved_count;
 	patient_set_handler = set_patient;
+	ensure_ui_timer();
+}
+
+void ui_set_session_recovery(ui_cycle_session_fn status, ui_session_patient_fn patient)
+{
+	cycle_session_provider = status;
+	session_patient_provider = patient;
 	ensure_ui_timer();
 }
 
@@ -360,16 +380,15 @@ static void atualizarBotoesSentido(void)
 static void atualizarTempo(lv_timer_t * t)
 {
 	(void)t;
+	if (sessaoSemSinal) {
+		set_label_text(ui_TempoSessao, "Sem sinal");
+		return;
+	}
 	uint32_t seg = lv_tick_elaps(inicioSessao) / 1000U;
 	uint32_t limite = (tempoMinutos > 0) ? (uint32_t)tempoMinutos * 60U : 0U;
 
 	if (seg >= limite) {
 		seg = limite;
-		pararTimerSessao();
-		if (!limiteAtingido) {
-			limiteAtingido = true;
-			limiteAtingidoAt = lv_tick_get();
-		}
 	}
 	if (ui_TempoSessao != NULL) {
 		lv_label_set_text_fmt(ui_TempoSessao, "%02lu:%02lu",
@@ -401,7 +420,6 @@ static void iniciarSessaoNoCiclo(uint8_t protoMode, uint8_t param,
 	if (patient_set_handler != NULL && pacienteAtual[0] != '\0') {
 		patient_set_handler(pacienteAtual);
 	}
-	savedCountAtStart = (session_saved_count_provider != NULL) ? session_saved_count_provider() : 0;
 
 	if (session_start_handler == NULL || session_start_status_provider == NULL) {
 		set_obj_bg(btn, COLOR_RED);
@@ -496,7 +514,7 @@ void confirmarTempo(lv_event_t * e)
 			_ui_screen_change(&ui_ModoPassivo, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_ModoPassivo_screen_init);
 			break;
 		case MODO_NORMAL:
-			iniciarSessaoNoCiclo(PROTO_MODE_NORMAL, 0,
+			iniciarSessaoNoCiclo(CT_MODE_NORMAL, 0,
 			                     ui_Button7, ui_Label3, ui_Button18,
 			                     0x26EC5B, "Confirmar");
 			break;
@@ -512,14 +530,14 @@ void confirmarSessao(lv_event_t * e)
 
 	if (modoSel == MODO_RESISTIVO) {
 		uint8_t nivel = (nivelResistivo >= 1 && nivelResistivo <= 3) ? nivelResistivo : 1;
-		iniciarSessaoNoCiclo(PROTO_MODE_RESISTIVO, nivel,
+		iniciarSessaoNoCiclo(CT_MODE_RESISTIVO, nivel,
 		                     ui_Button6, ui_Label11, ui_Button2,
 		                     0x26EC5B, "Iniciar");
 	} else if (modoSel == MODO_PASSIVO) {
 		int rpm = (ui_Arc6 != NULL) ? lv_arc_get_value(ui_Arc6) : 15;
 		if (rpm < 15) rpm = 15;
 		if (rpm > 60) rpm = 60;
-		iniciarSessaoNoCiclo(PROTO_MODE_PASSIVO, (uint8_t)rpm,
+		iniciarSessaoNoCiclo(CT_MODE_PASSIVO, (uint8_t)rpm,
 		                     ui_Button8, ui_Label21, ui_Button12,
 		                     0x39F04F, "Iniciar");
 	}
@@ -541,12 +559,11 @@ void preencherSessao(lv_event_t * e)
 		lv_label_set_text_fmt(ui_PacienteSessao, "Paciente: %s", pacienteAtual);
 	}
 	if (ui_ModoSessao != NULL) {
-		lv_label_set_text_fmt(ui_ModoSessao, "Modo: %s", modoAtual);
+		lv_label_set_text_fmt(ui_ModoSessao, "Modo: %s | %s", modoAtual,
+		                      sentidoInverso ? "Inverso" : "Padrao");
 	}
 	restaurarBotaoFinalizar();
 	abort_ui_state = ABORT_UI_IDLE;
-	limiteAtingido = false;
-	inicioSessao = lv_tick_get();
 	pararTimerSessao();
 	timerSessao = lv_timer_create(atualizarTempo, 1000, NULL);
 	atualizarTempo(timerSessao);   // mostra 00:00 imediatamente
@@ -594,7 +611,6 @@ void finalizarSessao(lv_event_t * e)
 	(void)e;
 	if (abort_ui_state != ABORT_UI_IDLE) return;
 
-	pararTimerSessao();
 	ensure_ui_timer();
 
 	if (session_abort_handler == NULL || session_abort_status_provider == NULL) {

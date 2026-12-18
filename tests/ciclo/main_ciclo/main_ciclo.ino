@@ -4,15 +4,12 @@
 #include "PID.hpp"
 #include "config.hpp"
 #include "Button.hpp"
-#include "Joystick.hpp"
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 #include <SimpleTimer.h>
 
 #include <WiFi.h>
-#include <WiFiManager.h>
 
-#include "soc/sens_reg.h" // needed for manipulating ADC2 control register
 #include "Memory.hpp"
 #include "TelaLink.hpp"
 
@@ -23,7 +20,6 @@ enum class Sentido { Padrao, Inverso };
 LiquidCrystal_I2C lcd(0x27, 16, 2);  // LCD lib
 SimpleTimer lcd_timer; // Absolute time of the session
 SimpleTimer rpmTime; // Timer used for PID
-TaskHandle_t TaskWifiHandle;
 
 //******OBJECTS******//
 Encoder* encoder;
@@ -31,7 +27,6 @@ H_bridge_controller* motorController;
 Button* btn;
 PID* PID_vel;
 PID* PID_resistance;
-Joystick* joy;
 Memory* saved;
 current_sensor *cur;
 
@@ -58,7 +53,6 @@ int goal_rpm;
 double output;
 char STATE = STAND_BY;
 double revolutions;
-bool joystick_check = true;
 
 // Resistivo
 double t0, torque, torque_max, torque_min, torque_med;
@@ -83,13 +77,6 @@ const float SPASM_BASELINE_ALPHA = 0.02;       // média móvel lenta da corrent
 bool Espasmo = false;
 
 
-// Parametros para joystick
-uint32_t adc_register;
-uint32_t wifi_register;
-
-// Configuracao do Wi-Fi
-WiFiManager wm;
-
 // Comando recebido da tela
 TelaSessionCommand activeCmd = {};
 
@@ -109,47 +96,6 @@ void lcdPrintLine(uint8_t row, const char *text) {
   buf[16] = '\0';
   lcd.setCursor(0, row);
   lcd.print(buf);
-}
-
-void conectarWiFi() {
-  Serial.println("Conectando ao Wi-Fi...");
-  WiFi.mode(WIFI_STA);
-  bool res = wm.autoConnect("CicloErgometro");
-
-  if (!res) {
-    Serial.println("Falha ao conectar");
-    ESP.restart(); // reseta o esp caso nao tenha sido possivel conectar
-  } else {
-    Serial.println("Conectado!");
-    telaLinkBegin();
-    telaLinkSendPending(saved); // Envia sessoes salvas para a tela
-  }
-
-  Serial.println("");
-  Serial.print("Rede: ");
-  Serial.println(WiFi.SSID());
-  Serial.print("Endereco de IP: ");
-  Serial.println(WiFi.localIP());
-}
-
-void resetWifi() { // reseta as informacoes de wifi salvas
-  Serial.println("Resetando o wifi");
-  wm.resetSettings();
-}
-
-void TaskWifiCode(void * pvParameters) {
-  (void)pvParameters;
-  Serial.print("TaskWifi running on core ");
-  Serial.println(xPortGetCoreID());
-
-  conectarWiFi();
-
-  while (true) {
-    if (WiFi.status() == WL_CONNECTED) {
-      telaLinkBegin();
-    }
-    vTaskDelay(pdMS_TO_TICKS(500));
-  }
 }
 
 void inicializaComponentes() {
@@ -172,7 +118,6 @@ void inicializaComponentes() {
   lcd.noBacklight();
   last_t = millis();
 
-  joy = new Joystick(pot_pin, adc_register, wifi_register);
   cur = new current_sensor(acs_pin, 18, 20);
   cur->init();
   saved = new Memory();
@@ -214,8 +159,13 @@ void controlMotorSpeedWithPID(Sentido sentido) {
   }
 }
 
-void reset() {
-  ESP.restart();
+static bool localStopArmed = false;
+
+bool sessionStopRequested() {
+  const bool pressed = btn->getPress();
+  // Um botão que já estava pressionado ao iniciar não cancela a sessão.
+  if (!pressed) localStopArmed = true;
+  return (localStopArmed && pressed) || telaLinkAbortRequested();
 }
 
 // Limpa o estado da sessão e volta para STAND_BY sem reiniciar a ESP (mantém Wi-Fi/ESP-NOW)
@@ -271,7 +221,7 @@ bool passivo(Sentido sentido) {
 
   float current_zero = 0;
   for (int k = 0; k < 16; k++) {
-    if (telaLinkAbortRequested()) {
+    if (sessionStopRequested()) {
       return false;
     }
     current_zero += cur->get_current();
@@ -288,9 +238,10 @@ bool passivo(Sentido sentido) {
   lcd_timer.reset();
   rpmTime.reset();
   PID_vel->reset();
+  telaLinkRespondStart(activeCmd.request_id, CT_START_OK, duration_register);
 
   while (!lcd_timer.isReady()) {
-    if (telaLinkAbortRequested()) {
+    if (sessionStopRequested()) {
       motorController->Set_L(0);
       motorController->Set_R(0);
       return false;
@@ -379,7 +330,6 @@ bool passivo(Sentido sentido) {
     return false;
   }
 
-  saved->push_passivo(tempo, lista_values, contador);
   return true;
 }
 
@@ -407,7 +357,7 @@ int resistivo(uint32_t request_id, Sentido sentido) {
 
   // Aguarda estabilizacao e checa se cancelou
   for (int w = 0; w < 50; w++) {
-    if (telaLinkAbortRequested()) {
+    if (sessionStopRequested()) {
       disableResistance();
       return RES_ABORTED;
     }
@@ -420,7 +370,7 @@ int resistivo(uint32_t request_id, Sentido sentido) {
   const int calibration_pulses = encoder->getPulses();
   bool zero_valid = true;
   for (int s = 0; s < 16; s++) {
-    if (telaLinkAbortRequested()) {
+    if (sessionStopRequested()) {
       disableResistance();
       return RES_ABORTED;
     }
@@ -446,16 +396,14 @@ int resistivo(uint32_t request_id, Sentido sentido) {
     return RES_CAL_FAILED;
   }
 
-  if (telaLinkAbortRequested()) {
+  if (sessionStopRequested()) {
     disableResistance();
     return RES_ABORTED;
   }
 
-  // Avisa a tela que a sessao comecou
-  telaLinkRespondStart(request_id, CT_START_OK);
-
   lcd.clear();
   lcd_timer.reset();
+  telaLinkRespondStart(request_id, CT_START_OK, duration_register);
   acs = 0;
 
   unsigned long last_control_time = millis();
@@ -475,7 +423,7 @@ int resistivo(uint32_t request_id, Sentido sentido) {
   Serial.println(current_zero, 3);
 
   while (!lcd_timer.isReady()) {
-    if (telaLinkAbortRequested()) {
+    if (sessionStopRequested()) {
       disableResistance();
       return RES_ABORTED;
     }
@@ -576,7 +524,6 @@ int resistivo(uint32_t request_id, Sentido sentido) {
   }
 
   disableResistance();
-  saved->push_resistivo(tempo, lista_values, contador);
   delay(200);
   if (contador > 0) {
     torque_max = lista_values[0];
@@ -603,9 +550,10 @@ bool normal(Sentido sentido) {
   last_pulses = encoder->getPulses();
   lcd_timer.reset();
   rpmTime.reset();
+  telaLinkRespondStart(activeCmd.request_id, CT_START_OK, duration_register);
 
   while (!lcd_timer.isReady()) {
-    if (telaLinkAbortRequested()) {
+    if (sessionStopRequested()) {
       return false;
     }
 
@@ -636,15 +584,22 @@ bool normal(Sentido sentido) {
     printTime();
   }
 
-  saved->push_normal(tempo, lista_values, contador);
   return true;
 }
 
-// Menu de espera no LCD (comando recebido ou reset de Wi-Fi)
-void waitCommandOrConfig() {
-  int page = 0;
-  int lastDrawnPage = -1;
-  bool prevBtn = btn->getPress();
+void saveCompletedSession() {
+  saved->change_namespace(Memory::trackedNamespace(activeCmd.mode));
+  bool stored = saved->push(tempo, lista_values, contador, activeCmd.request_id);
+  telaLinkFinishSession();
+  lcdPrintLine(0, stored ? "Sessao salva" : "Falha ao salvar");
+  if (!stored) {
+    Serial.println("Falha ao salvar sessao");
+    delay(1500);
+  }
+}
+
+// Espera um comando da tela e procura seu canal enquanto o ciclo está parado.
+void waitForCommand() {
   char lastLine0[17] = "";
   char lastLine1[17] = "";
   unsigned long lastRefresh = 0;
@@ -654,63 +609,33 @@ void waitCommandOrConfig() {
   while (true) {
     // Conferir se o comando 'iniciar sessao' foi recebido
     if (telaLinkTakeStartCommand(&activeCmd)) {
+      localStopArmed = !btn->getPress();
       if (activeCmd.mode == CT_MODE_NORMAL) STATE = NORMAL;
       else if (activeCmd.mode == CT_MODE_PASSIVO) STATE = PASSIVE;
       else if (activeCmd.mode == CT_MODE_RESISTIVO) STATE = FADE;
       return;
     }
 
-    // Troca de tela com o joystick
-    if (joy->middle()) {
-      joystick_check = true;
-    } else if ((joy->left() || joy->right()) && joystick_check) {
-      joystick_check = false;
-      page = 1 - page;
-    }
-
-    // Reset do Wi-Fi ao clicar no joystick
-    bool btnNow = btn->getPress();
-    bool btnClicked = btnNow && !prevBtn;
-    prevBtn = btnNow;
-    if (btnClicked && page == 1) {
-      lcd.clear();
-      lcdPrintLine(0, "Resetando Wi-Fi");
-      lcdPrintLine(1, "Reiniciando...");
-      delay(500);
-      resetWifi();
-      delay(500);
-      reset();
-    }
+    telaLinkPoll(saved);
 
     // Atualiza o LCD
     unsigned long now = millis();
-    if (page != lastDrawnPage || now - lastRefresh >= 250) {
+    if (now - lastRefresh >= 250) {
       lastRefresh = now;
       char line0[17];
       char line1[17];
 
-      if (page == 0) {
-        strlcpy(line0, "Ultimo comando:", sizeof(line0));
-        telaLinkGetLastCommand(line1, sizeof(line1));
-      } else {
-        if (WiFi.status() == WL_CONNECTED) {
-          String ssid = WiFi.SSID();
-          strlcpy(line0, ssid.length() ? ssid.c_str() : "Wi-Fi conectado", sizeof(line0));
-        } else {
-          strlcpy(line0, "AP:CicloErgom.", sizeof(line0));
-        }
-        strlcpy(line1, "Clique: Resetar", sizeof(line1));
-      }
+      snprintf(line0, sizeof(line0), "ESP-NOW canal %d", WiFi.channel());
+      telaLinkGetLastCommand(line1, sizeof(line1));
 
-      if (page != lastDrawnPage || strcmp(line0, lastLine0) != 0) {
+      if (strcmp(line0, lastLine0) != 0) {
         lcdPrintLine(0, line0);
         strlcpy(lastLine0, line0, sizeof(lastLine0));
       }
-      if (page != lastDrawnPage || strcmp(line1, lastLine1) != 0) {
+      if (strcmp(line1, lastLine1) != 0) {
         lcdPrintLine(1, line1);
         strlcpy(lastLine1, line1, sizeof(lastLine1));
       }
-      lastDrawnPage = page;
     }
 
     delay(25);
@@ -722,15 +647,7 @@ void waitCommandOrConfig() {
 void setup() {
   Serial.begin(9600);
   inicializaComponentes();
-  xTaskCreatePinnedToCore(
-      TaskWifiCode,     // Task function.
-      "TaskWifi",       // name of task.
-      10000,            // Stack size of task
-      NULL,             // parameter of the task
-      1,                // priority of the task
-      &TaskWifiHandle,  // Task handle
-      0);               // pin task to core 0
-  delay(500);
+  telaLinkBegin();
 
   STATE = STAND_BY;
 }
@@ -741,7 +658,7 @@ void loop() {
 
   switch (STATE) {
     case STAND_BY:
-      waitCommandOrConfig();
+      waitForCommand();
       return;
 
     case PASSIVE: {
@@ -754,13 +671,11 @@ void loop() {
       lcd_timer.setInterval(duration_register);
       lcd.clear();
 
-      if (telaLinkAbortRequested()) {
+      if (sessionStopRequested()) {
         telaLinkConfirmAbort();
         resetSessionState();
         return;
       }
-      telaLinkRespondStart(activeCmd.request_id, CT_START_OK);
-
       bool completed = passivo(sentido);
       motorController->Set_L(0);
       lcd.clear();
@@ -768,9 +683,7 @@ void loop() {
         lcdPrintLine(0, "Sessao abortada");
         telaLinkConfirmAbort();
       } else {
-        lcdPrintLine(0, "Enviando dados");
-        telaLinkSendPending(saved);
-        telaLinkFinishSession();
+        saveCompletedSession();
       }
       delay(200);
       resetSessionState();
@@ -785,13 +698,11 @@ void loop() {
       lcd_timer.setInterval(duration_register);
       lcd.clear();
 
-      if (telaLinkAbortRequested()) {
+      if (sessionStopRequested()) {
         telaLinkConfirmAbort();
         resetSessionState();
         return;
       }
-      telaLinkRespondStart(activeCmd.request_id, CT_START_OK);
-
       bool completed = normal(sentido);
       motorController->Set_L(0);
       lcd.clear();
@@ -799,9 +710,7 @@ void loop() {
         lcdPrintLine(0, "Sessao abortada");
         telaLinkConfirmAbort();
       } else {
-        lcdPrintLine(0, "Enviando dados");
-        telaLinkSendPending(saved);
-        telaLinkFinishSession();
+        saveCompletedSession();
       }
       delay(200);
       resetSessionState();
@@ -835,10 +744,7 @@ void loop() {
         lcdPrintLine(0, "Sessao abortada");
         telaLinkConfirmAbort();
       } else {
-        lcdPrintLine(0, "Enviando dados");
-        telaLinkSendPending(saved);
-        telaLinkFinishSession();
-        lcdPrintLine(0, "FIM");
+        saveCompletedSession();
       }
       delay(200);
       resetSessionState();

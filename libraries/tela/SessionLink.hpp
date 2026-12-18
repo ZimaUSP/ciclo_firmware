@@ -5,6 +5,7 @@
 
 #include "Arduino.h"
 #include <stdint.h>
+#include <CicloTelaProtocol.h>
 
 class SessionLink {
     private:
@@ -23,6 +24,8 @@ class SessionLink {
 
         // Resultado do ping (1: respondeu, 0: esperando, -1: sem resposta)
         static int cycleStatus();
+        static bool sessionStatus(CtStatus *status);
+        static void sessionPatient(uint32_t id, char *out, size_t len);
 
         // Enviar comando de iniciar sessao para o ciclo
         static void startSession(uint8_t mode, uint8_t durationMin, uint8_t param, bool reverse);
@@ -36,8 +39,6 @@ class SessionLink {
         // Resultado do cancelamento (1: confirmado, 0: esperando, -1: timeout)
         static int abortStatus();
 
-        // Total de sessoes salvas no cartao SD
-        static uint32_t savedSessionsCount();
 };
 
 #endif

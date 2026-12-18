@@ -14,8 +14,8 @@
 
   Sessões: o ciclo manda cada sessão por ESP-NOW (libraries/tela/SessionLink); a
   tela grava no cartão e confirma. Só então o ciclo apaga a sessão da memória dele.
-  Por enquanto paciente e data são fixos (SESSION_PATIENT e SESSION_DATE em
-  libraries/tela/config.hpp).
+  O paciente é associado ao pedido antes do envio. A data ainda é fixa
+  (SESSION_DATE em libraries/tela/config.hpp).
 
   Placa: "ESP32 Dev Module". Monitor Serial: 115200 baud.
   Ferramentas -> Partition Scheme -> "Huge APP (3MB No OTA/1MB SPIFFS)": sem OTA, o
@@ -55,8 +55,8 @@ void setup() {
                             SessionLink::startStatus,
                             SessionLink::abortSession,
                             SessionLink::abortStatus,
-                            SessionLink::savedSessionsCount,
                             SessionLink::setPatient);
+    ui_set_session_recovery(SessionLink::sessionStatus, SessionLink::sessionPatient);
 
     site.begin();
     sessions.begin();                  // recebe as sessões do ciclo por ESP-NOW

@@ -9,7 +9,6 @@
 #include "SessionLink.hpp"
 #include "SessionStore.hpp"
 #include "SiteServer.hpp"
-#include "CicloTelaProtocol.h"
 #include "config.hpp"
 #include <WiFi.h>
 #include <esp_now.h>
@@ -32,7 +31,7 @@ struct Packet {
 };
 
 static QueueHandle_t packets;
-static char patient[64] = SESSION_PATIENT;
+static char patient[64] = "";
 static portMUX_TYPE patientMux = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE cmdMux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -48,6 +47,10 @@ static uint8_t pingAttempts = 0;
 // Estado de inicio da sessao
 static uint32_t nextRequestId = 0;
 static uint32_t activeSessionRequestId = 0;
+static CtStatus lastStatus = {};
+static uint32_t lastStatusAt = 0;
+static bool statusReceived = false;
+static uint32_t discardedRequestId = 0;
 static int startState = -1;                 // 0 = esperando, 1 = OK, -1 = falha/idle
 static CtSessionStart startPacket = {};
 static uint32_t startStartedAt = 0;
@@ -62,7 +65,6 @@ static uint32_t abortNextSendAt = 0;
 static uint8_t abortAttempts = 0;
 
 // Total de sessoes gravadas no cartao
-static volatile uint32_t savedCount = 0;
 
 static uint32_t generateRequestId() {
     if (nextRequestId == 0) {
@@ -103,17 +105,48 @@ int SessionLink::cycleStatus() {
     return st;
 }
 
+bool SessionLink::sessionStatus(CtStatus *status) {
+    if (SiteServer::wifiStatus() != 1) return false;
+    portENTER_CRITICAL(&cmdMux);
+    *status = lastStatus;
+    uint32_t age = millis() - lastStatusAt;
+    bool current = statusReceived && age <= CT_LINK_TIMEOUT_MS;
+    portEXIT_CRITICAL(&cmdMux);
+    status->remaining_ms = status->remaining_ms > age ? status->remaining_ms - age : 0;
+    return current;
+}
+
+void SessionLink::sessionPatient(uint32_t id, char *out, size_t len) {
+    SessionStore store("", SiteServer::sdMutex());
+    strlcpy(out, store.patientFor(id).c_str(), len);
+}
+
 void SessionLink::startSession(uint8_t mode, uint8_t durationMin, uint8_t param, bool reverse) {
-    uint32_t now = millis();
     const bool wifiReady = SiteServer::wifiStatus() == 1;
     portENTER_CRITICAL(&cmdMux);
-    if (!wifiReady) {
+    if (!wifiReady || !statusReceived || millis() - lastStatusAt > CT_LINK_TIMEOUT_MS ||
+        lastStatus.state != CT_STATE_IDLE || activeSessionRequestId != 0) {
         startState = -1;
         portEXIT_CRITICAL(&cmdMux);
-        Serial.println("ESP-NOW: startSession falhou (Wi-Fi indisponivel)");
+        Serial.println("ESP-NOW: ciclo ocupado ou sem estado confirmado");
         return;
     }
     uint32_t reqId = generateRequestId();
+    portEXIT_CRITICAL(&cmdMux);
+
+    char name[64];
+    portENTER_CRITICAL(&patientMux);
+    strlcpy(name, patient, sizeof(name));
+    portEXIT_CRITICAL(&patientMux);
+    SessionStore store("", SiteServer::sdMutex());
+    if (!store.rememberPatient(reqId, name)) {
+        portENTER_CRITICAL(&cmdMux);
+        startState = -1;
+        portEXIT_CRITICAL(&cmdMux);
+        return;
+    }
+
+    portENTER_CRITICAL(&cmdMux);
     startPacket.magic = CT_MAGIC;
     startPacket.version = CT_VERSION;
     startPacket.type = CT_SESSION_START;
@@ -123,7 +156,7 @@ void SessionLink::startSession(uint8_t mode, uint8_t durationMin, uint8_t param,
     startPacket.param = param;
     startPacket.direction = reverse ? CT_DIRECTION_REVERSE : CT_DIRECTION_DEFAULT;
     startState = 0;
-    startStartedAt = now;
+    startStartedAt = millis();
     startNextSendAt = 0;                    // envia na hora
     startAttempts = 0;
     portEXIT_CRITICAL(&cmdMux);
@@ -146,9 +179,8 @@ int SessionLink::startStatus() {
 void SessionLink::abortSession() {
     uint32_t now = millis();
     portENTER_CRITICAL(&cmdMux);
-    if (WiFi.status() != WL_CONNECTED) {
+    if (WiFi.status() != WL_CONNECTED || activeSessionRequestId == 0) {
         abortState = -1;
-        activeSessionRequestId = 0;
         portEXIT_CRITICAL(&cmdMux);
         Serial.println("ESP-NOW: abortSession falhou (Wi-Fi desconectado)");
         return;
@@ -171,15 +203,10 @@ int SessionLink::abortStatus() {
     portENTER_CRITICAL(&cmdMux);
     if (abortState == 0 && (now - abortStartedAt >= ABORT_TIMEOUT_MS)) {
         abortState = -1;
-        activeSessionRequestId = 0;
     }
     st = abortState;
     portEXIT_CRITICAL(&cmdMux);
     return st;
-}
-
-uint32_t SessionLink::savedSessionsCount() {
-    return savedCount;
 }
 
 // Recebe mensagens do ciclo por ESP-NOW
@@ -189,6 +216,26 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
     if (h->magic != CT_MAGIC || h->version != CT_VERSION) return;
 
     switch (h->type) {
+        case CT_STATUS:
+            if (len == sizeof(CtStatus)) {
+                CtStatus status;
+                memcpy(&status, data, sizeof(status));
+                if (status.state > CT_STATE_RUNNING ||
+                    (status.state != CT_STATE_IDLE &&
+                     (status.request_id == 0 || status.mode > CT_MODE_PASSIVO ||
+                      status.direction > CT_DIRECTION_REVERSE || status.duration_min < 1 ||
+                      status.duration_min > 60))) return;
+                portENTER_CRITICAL(&cmdMux);
+                lastStatus = status;
+                lastStatusAt = millis();
+                statusReceived = true;
+                activeSessionRequestId = status.request_id;
+                if (startState == 0 && status.state == CT_STATE_RUNNING &&
+                    status.request_id == startPacket.request_id) startState = 1;
+                portEXIT_CRITICAL(&cmdMux);
+            }
+            return;
+
         case CT_PONG:
             if (len == (int)sizeof(CtPing)) {
                 portENTER_CRITICAL(&cmdMux);
@@ -207,6 +254,7 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
                         activeSessionRequestId = a->request_id;
                     } else {
                         startState = -1;
+                        discardedRequestId = a->request_id;
                     }
                 }
                 portEXIT_CRITICAL(&cmdMux);
@@ -219,6 +267,7 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
             if (len == (int)sizeof(CtSessionAbortAck)) {
                 const CtSessionAbortAck *a = (const CtSessionAbortAck *)data;
                 portENTER_CRITICAL(&cmdMux);
+                if (a->status == CT_ABORT_STOPPED) discardedRequestId = a->request_id;
                 if (abortState == 0 &&
                     (a->request_id == abortPacket.request_id || abortPacket.request_id == 0)) {
                     abortState = 1;
@@ -244,7 +293,7 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
     }
 }
 
-static void sendAck(const uint8_t *mac, uint32_t sessionId, uint8_t mode, uint8_t status) {
+static void sendAck(const uint8_t *mac, const CtSessionData &session, uint8_t status) {
     if (!esp_now_is_peer_exist(mac)) {
         esp_now_peer_info_t peer = {};
         memcpy(peer.peer_addr, mac, 6);
@@ -252,17 +301,17 @@ static void sendAck(const uint8_t *mac, uint32_t sessionId, uint8_t mode, uint8_
         peer.encrypt = false;
         esp_now_add_peer(&peer);
     }
-    CtSessionAck ack = {CT_MAGIC, CT_VERSION, CT_SESSION_ACK, sessionId, mode, status};
+    CtSessionAck ack = {CT_MAGIC, CT_VERSION, CT_SESSION_ACK, session.session_id,
+                        session.request_id, session.mode, status};
     esp_now_send(mac, (const uint8_t *)&ack, sizeof(ack));
 }
 
 // Grava a sessão completa. Retorna o status para o ciclo.
-static uint8_t saveSession(SessionStore &store, uint8_t mode, const CtSample *s, int total) {
-    char nome[64];
-    portENTER_CRITICAL(&patientMux);
-    strlcpy(nome, patient, sizeof(nome));
-    portEXIT_CRITICAL(&patientMux);
-    if (nome[0] == '\0') return CT_ACK_NO_PATIENT;
+static uint8_t saveSession(SessionStore &store, const CtSessionData &session, const CtSample *s) {
+    const uint8_t mode = session.mode;
+    const int total = session.total;
+    String nome = store.patientFor(session.request_id);
+    if (!nome.length()) return CT_ACK_NO_PATIENT;
 
     static SessionRow rows[CT_MAX_SAMPLES];
     float rpmSum = 0;
@@ -285,33 +334,29 @@ static uint8_t saveSession(SessionStore &store, uint8_t mode, const CtSample *s,
 
     char id[8];
     int numero;
-    if (!store.save(nome, modo, data, distanciaKm, rpmMedio,
-                    rows, total, id, &numero)) {
+    if (!store.save(nome.c_str(), modo, data, distanciaKm, rpmMedio,
+                     rows, total, id, &numero, session.request_id)) {
         return CT_ACK_SD_ERROR;
     }
-    Serial.printf("Sessao recebida do ciclo: %s, %s -> sessions/%s_%d.csv\n", nome, modo, id, numero);
+    Serial.printf("Sessao recebida do ciclo: %s, %s -> sessions/%s_%d.csv\n", nome.c_str(), modo, id, numero);
     return CT_ACK_SAVED;
 }
 
 // Envia comandos pendentes para o ciclo
-static void processOutgoing(bool &bootAbortSent) {
-    if (!espnowReady || WiFi.status() != WL_CONNECTED) return;
+static void processOutgoing() {
+    if (!espnowReady || SiteServer::wifiStatus() != 1) return;
     uint32_t now = millis();
-
-    // Cancela qualquer sessao ativa no ciclo ao ligar a tela
-    if (!bootAbortSent) {
-        bool userAlreadyStarted = false;
-        portENTER_CRITICAL(&cmdMux);
-        userAlreadyStarted = (startState == 0 || activeSessionRequestId != 0);
-        portEXIT_CRITICAL(&cmdMux);
-        bootAbortSent = true;
-        if (!userAlreadyStarted) {
-            CtSessionAbort bootAbort = {CT_MAGIC, CT_VERSION, CT_SESSION_ABORT, 0};
-            esp_now_send(BROADCAST, (const uint8_t *)&bootAbort, sizeof(bootAbort));
-            vTaskDelay(pdMS_TO_TICKS(80));
-            esp_now_send(BROADCAST, (const uint8_t *)&bootAbort, sizeof(bootAbort));
-            Serial.println("ESP-NOW: CT_SESSION_ABORT de boot (id=0) enviado");
-        }
+    static uint32_t beaconAt = 0;
+    static uint32_t statusAt = 0;
+    if (now - beaconAt >= CT_BEACON_INTERVAL_MS) {
+        beaconAt = now;
+        CtHeader beacon = {CT_MAGIC, CT_VERSION, CT_DISCOVER};
+        esp_now_send(BROADCAST, reinterpret_cast<const uint8_t *>(&beacon), sizeof(beacon));
+    }
+    if (now - statusAt >= CT_STATUS_INTERVAL_MS) {
+        statusAt = now;
+        CtHeader request = {CT_MAGIC, CT_VERSION, CT_STATUS_REQUEST};
+        esp_now_send(BROADCAST, reinterpret_cast<const uint8_t *>(&request), sizeof(request));
     }
 
     // Ping para o ciclo
@@ -358,7 +403,6 @@ static void processOutgoing(bool &bootAbortSent) {
     if (abortState == 0) {
         if (now - abortStartedAt >= ABORT_TIMEOUT_MS) {
             abortState = -1;
-            activeSessionRequestId = 0;
         } else if (abortAttempts < ABORT_MAX_ATTEMPTS && (abortNextSendAt == 0 || (int32_t)(now - abortNextSendAt) >= 0)) {
             abortAttempts++;
             abortNextSendAt = now + ABORT_RETRY_MS;
@@ -400,26 +444,28 @@ void SessionLink::task(void *param) {
     uint32_t currentId = 0xFFFFFFFF;
     uint8_t currentMode = 0xFF;
     uint8_t received[CT_MAX_SAMPLES];
-    // Última sessão gravada de cada modo: um reenvio dela só recebe a confirmação de novo
-    uint32_t lastSaved[3] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
-    bool bootAbortSent = false;
+    uint32_t currentRequestId = 0;
 
     Packet p;
     for (;;) {
-        processOutgoing(bootAbortSent);
+        processOutgoing();
+
+        portENTER_CRITICAL(&cmdMux);
+        uint32_t discard = discardedRequestId;
+        discardedRequestId = 0;
+        portEXIT_CRITICAL(&cmdMux);
+        if (discard != 0) store.forgetPatient(discard);
 
         if (xQueueReceive(packets, &p, pdMS_TO_TICKS(25)) != pdTRUE) continue;
         const CtSessionData &d = p.data;
-        if (d.mode > CT_MODE_PASSIVO || d.total == 0 || d.total > CT_MAX_SAMPLES ||
-            d.count > CT_SAMPLES_PER_PACKET || d.offset + d.count > d.total) continue;
+        if (d.request_id == 0 || d.mode > CT_MODE_PASSIVO || d.total == 0 ||
+            d.total > CT_MAX_SAMPLES || d.count == 0 || d.count > CT_SAMPLES_PER_PACKET ||
+            d.offset + d.count > d.total) continue;
 
-        if (lastSaved[d.mode] == d.session_id) {
-            if (d.offset + d.count == d.total) sendAck(p.mac, d.session_id, d.mode, CT_ACK_SAVED);
-            continue;
-        }
-        if (d.session_id != currentId || d.mode != currentMode) {
+        if (d.session_id != currentId || d.mode != currentMode || d.request_id != currentRequestId) {
             currentId = d.session_id;
             currentMode = d.mode;
+            currentRequestId = d.request_id;
             memset(received, 0, sizeof(received));
         }
         memcpy(&samples[d.offset], d.samples, d.count * sizeof(CtSample));
@@ -429,16 +475,11 @@ void SessionLink::task(void *param) {
         for (int i = 0; i < d.total; i++) if (!received[i]) { complete = false; break; }
         if (!complete) continue;
 
-        uint8_t status = saveSession(store, d.mode, samples, d.total);
+        uint8_t status = saveSession(store, d, samples);
+        sendAck(p.mac, d, status);
         if (status == CT_ACK_SAVED) {
-            lastSaved[d.mode] = d.session_id;
-            savedCount = savedCount + 1;
-            portENTER_CRITICAL(&cmdMux);
-            activeSessionRequestId = 0;
-            portEXIT_CRITICAL(&cmdMux);
             SiteServer::reloadPatients();
         }
-        sendAck(p.mac, d.session_id, d.mode, status);
         currentId = 0xFFFFFFFF;                     // a próxima sessão começa do zero
     }
 }

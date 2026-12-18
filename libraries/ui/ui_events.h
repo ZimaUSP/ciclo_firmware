@@ -46,12 +46,8 @@ typedef unsigned (*ui_patient_list_fn)(char * out, size_t len);
 void ui_set_patient_list_provider(ui_patient_list_fn fn);
 
 // Pede para abrir o portal de configuração (botão Configurar Wi-Fi).
-typedef void (*ui_wifi_setup_fn)(void);
+typedef bool (*ui_wifi_setup_fn)(void);
 void ui_set_wifi_setup_handler(ui_wifi_setup_fn fn);
-
-// Estado do Wi-Fi (1: conectado, 0: configurando, -1: desconectado)
-typedef int (*ui_wifi_status_fn)(void);
-void ui_set_wifi_status_provider(ui_wifi_status_fn fn);
 
 // Verifica conexao com o ciclo pelo botao GETIP
 typedef void (*ui_cycle_ping_fn)(void);

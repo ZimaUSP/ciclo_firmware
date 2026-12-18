@@ -10,9 +10,9 @@
 #include "SessionStore.hpp"
 #include "SiteServer.hpp"
 #include "config.hpp"
-#include <WiFi.h>
 #include <esp_now.h>
 #include <esp_system.h>
+#include <atomic>
 
 #define PING_RETRY_MS       500
 #define PING_MAX_ATTEMPTS   3
@@ -36,7 +36,11 @@ static portMUX_TYPE patientMux = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE cmdMux = portMUX_INITIALIZER_UNLOCKED;
 
 static const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-static volatile bool espnowReady = false;
+static std::atomic<bool> espnowReady{false};
+
+static bool radioReady() {
+    return espnowReady && SiteServer::radioReady();
+}
 
 // Estado do ping
 static int pingState = -1;                  // 0 = esperando, 1 = respondeu, -1 = falha/idle
@@ -106,7 +110,7 @@ int SessionLink::cycleStatus() {
 }
 
 bool SessionLink::sessionStatus(CtStatus *status) {
-    if (SiteServer::wifiStatus() != 1) return false;
+    if (!radioReady()) return false;
     portENTER_CRITICAL(&cmdMux);
     *status = lastStatus;
     uint32_t age = millis() - lastStatusAt;
@@ -116,15 +120,24 @@ bool SessionLink::sessionStatus(CtStatus *status) {
     return current;
 }
 
+bool SessionLink::configureWiFi() {
+    portENTER_CRITICAL(&cmdMux);
+    bool busy = startState == 0 || abortState == 0 || activeSessionRequestId != 0;
+    portEXIT_CRITICAL(&cmdMux);
+    if (busy) return false;
+    SiteServer::configureWiFi();
+    return true;
+}
+
 void SessionLink::sessionPatient(uint32_t id, char *out, size_t len) {
     SessionStore store("", SiteServer::sdMutex());
     strlcpy(out, store.patientFor(id).c_str(), len);
 }
 
 void SessionLink::startSession(uint8_t mode, uint8_t durationMin, uint8_t param, bool reverse) {
-    const bool wifiReady = SiteServer::wifiStatus() == 1;
+    const bool ready = radioReady();
     portENTER_CRITICAL(&cmdMux);
-    if (!wifiReady || !statusReceived || millis() - lastStatusAt > CT_LINK_TIMEOUT_MS ||
+    if (!ready || !statusReceived || millis() - lastStatusAt > CT_LINK_TIMEOUT_MS ||
         lastStatus.state != CT_STATE_IDLE || activeSessionRequestId != 0) {
         startState = -1;
         portEXIT_CRITICAL(&cmdMux);
@@ -178,11 +191,12 @@ int SessionLink::startStatus() {
 
 void SessionLink::abortSession() {
     uint32_t now = millis();
+    const bool ready = radioReady();
     portENTER_CRITICAL(&cmdMux);
-    if (WiFi.status() != WL_CONNECTED || activeSessionRequestId == 0) {
+    if (!ready || activeSessionRequestId == 0) {
         abortState = -1;
         portEXIT_CRITICAL(&cmdMux);
-        Serial.println("ESP-NOW: abortSession falhou (Wi-Fi desconectado)");
+        Serial.println("ESP-NOW: abortSession falhou (radio ou sessao indisponivel)");
         return;
     }
     abortPacket.magic = CT_MAGIC;
@@ -294,12 +308,13 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
 }
 
 static void sendAck(const uint8_t *mac, const CtSessionData &session, uint8_t status) {
+    if (!radioReady()) return;
     if (!esp_now_is_peer_exist(mac)) {
         esp_now_peer_info_t peer = {};
         memcpy(peer.peer_addr, mac, 6);
         peer.channel = 0;                     // canal atual (o da rede Wi-Fi)
         peer.encrypt = false;
-        esp_now_add_peer(&peer);
+        if (esp_now_add_peer(&peer) != ESP_OK) return;
     }
     CtSessionAck ack = {CT_MAGIC, CT_VERSION, CT_SESSION_ACK, session.session_id,
                         session.request_id, session.mode, status};
@@ -344,7 +359,7 @@ static uint8_t saveSession(SessionStore &store, const CtSessionData &session, co
 
 // Envia comandos pendentes para o ciclo
 static void processOutgoing() {
-    if (!espnowReady || SiteServer::wifiStatus() != 1) return;
+    if (!radioReady()) return;
     uint32_t now = millis();
     static uint32_t beaconAt = 0;
     static uint32_t statusAt = 0;
@@ -416,28 +431,46 @@ static void processOutgoing() {
     }
 }
 
-void SessionLink::task(void *param) {
-    (void)param;
-    // Espera o portal inicial terminar antes de usar o rádio para ESP-NOW.
-    while (!SiteServer::sdReady() || SiteServer::wifiStatus() == 0 || WiFi.getMode() == WIFI_OFF) {
-        vTaskDelay(pdMS_TO_TICKS(200));
-    }
+static bool initializeEspNow() {
     if (esp_now_init() != ESP_OK) {
         Serial.println("ESP-NOW: falha ao iniciar");
-        vTaskDelete(NULL);
+        return false;
     }
-    esp_now_register_recv_cb(onReceive);
-    esp_now_peer_info_t peer = {};                  // broadcast
+    esp_now_peer_info_t peer = {};                  // usa o canal atual do rádio
     memcpy(peer.peer_addr, BROADCAST, 6);
-    peer.channel = 0;
-    peer.encrypt = false;
-    esp_now_add_peer(&peer);
-    espnowReady = true;
+    if (esp_now_register_recv_cb(onReceive) != ESP_OK || esp_now_add_peer(&peer) != ESP_OK) {
+        esp_now_deinit();
+        Serial.println("ESP-NOW: falha ao registrar");
+        return false;
+    }
+    Serial.println("ESP-NOW: pronto para comandos e sessoes do ciclo");
+    return true;
+}
 
+static void maintainEspNow() {
+    static uint32_t retryAt = 0;
+    bool available = SiteServer::radioReady();
+    if (espnowReady) {
+        if (available && esp_now_is_peer_exist(BROADCAST)) return;
+        espnowReady = false;
+        esp_now_deinit();
+        portENTER_CRITICAL(&cmdMux);
+        statusReceived = false;
+        portEXIT_CRITICAL(&cmdMux);
+    }
+    uint32_t now = millis();
+    if (available && static_cast<int32_t>(now - retryAt) >= 0) {
+        retryAt = now + CT_INIT_RETRY_MS;
+        espnowReady = initializeEspNow();
+    }
+}
+
+void SessionLink::task(void *param) {
+    (void)param;
+    while (!SiteServer::sdReady()) vTaskDelay(pdMS_TO_TICKS(200));
     SessionStore store("", SiteServer::sdMutex());
     store.recover();
     SiteServer::reloadPatients();
-    Serial.println("ESP-NOW: pronto para comandos e sessoes do ciclo");
 
     // Sessão sendo montada
     static CtSample samples[CT_MAX_SAMPLES];
@@ -448,6 +481,7 @@ void SessionLink::task(void *param) {
 
     Packet p;
     for (;;) {
+        maintainEspNow();
         processOutgoing();
 
         portENTER_CRITICAL(&cmdMux);

@@ -14,6 +14,7 @@
 #define CT_CHANNEL_DWELL_MS     250
 #define CT_STATUS_INTERVAL_MS   500
 #define CT_LINK_TIMEOUT_MS      2000
+#define CT_INIT_RETRY_MS        1000
 
 // Tipos de mensagem
 #define CT_SESSION_DATA         1       // envia dados da sessao

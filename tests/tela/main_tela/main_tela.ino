@@ -8,8 +8,8 @@
   SiteServer (núcleo 0): cartão SD, Wi-Fi e servidor, numa tarefa própria.
 
   Wi-Fi: a placa tenta reconectar usando as credenciais salvas pelo WiFiManager.
-  Se necessário, conecte um celular ou computador à rede CicloTela e abra
-  http://192.168.4.1/ para configurar. O botão "Configurar Wi-Fi" reabre o portal.
+  Sem Wi-Fi, a tela ainda controla o ciclo por ESP-NOW. Para configurar o site,
+  toque em "Configurar Wi-Fi", conecte à rede CicloTela e abra http://192.168.4.1/.
   GETIP verifica o link com o ciclo, e a tela mostra o endereço do site.
 
   Sessões: o ciclo manda cada sessão por ESP-NOW (libraries/tela/SessionLink); a
@@ -45,8 +45,7 @@ void setup() {
     ui_set_patient_list_provider(SiteServer::patientList);
 
     // Tela Configurações: portal Wi-Fi, botão GETIP e estado da conexão
-    ui_set_wifi_setup_handler(SiteServer::configureWiFi);
-    ui_set_wifi_status_provider(SiteServer::wifiStatus);
+    ui_set_wifi_setup_handler(SessionLink::configureWiFi);
     ui_set_ip_text_provider(SiteServer::addressText);
     ui_set_cycle_check(SessionLink::pingCycle, SessionLink::cycleStatus);
 

@@ -17,8 +17,8 @@
  * Tudo (cartão, Wi-Fi e servidor) roda numa tarefa própria no núcleo 0, então o
  * loop() fica livre para a interface.
  *
- * Wi-Fi: o WiFiManager reconecta usando as credenciais salvas na placa ou abre
- * o portal CicloTela. A tela Configurações pode pedir para reabrir o portal.
+ * Wi-Fi: tenta usar as credenciais salvas ao ligar. Sem rede, mantém o rádio
+ * disponível para ESP-NOW. O portal CicloTela só abre pelo botão de configuração.
  *
  * LED: azul = iniciando/conectando, verde = no Wi-Fi, ciano = portal aberto,
  * magenta = Wi-Fi desconectado, vermelho = sem cartão.
@@ -50,8 +50,8 @@ class SiteServer {
         // Pede para a tarefa do servidor abrir o portal de configuração.
         static void configureWiFi();
 
-        // Estado do Wi-Fi (1: conectado, 0: configurando, -1: desconectado)
-        static int wifiStatus();
+        // Rádio disponível para ESP-NOW, mesmo sem conexão com um roteador.
+        static bool radioReady();
 
         // Cartão: true depois de montado. Quem mais ler ou gravar no cartão
         // (SessionStore) deve usar sdMutex() para não colidir com o site.

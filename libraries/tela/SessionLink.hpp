@@ -26,6 +26,7 @@ class SessionLink {
         static int cycleStatus();
         static bool sessionStatus(CtStatus *status);
         static void sessionPatient(uint32_t id, char *out, size_t len);
+        static bool configureWiFi();
 
         // Enviar comando de iniciar sessao para o ciclo
         static void startSession(uint8_t mode, uint8_t durationMin, uint8_t param, bool reverse);

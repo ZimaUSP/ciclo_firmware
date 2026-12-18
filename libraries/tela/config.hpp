@@ -51,6 +51,8 @@
 // ---------------- Site e Wi-Fi ----------------
 #define SITE_HOSTNAME       "ciclo"         // -> http://ciclo.local
 #define WIFI_SETUP_AP       "CicloTela"      // rede do portal WiFiManager
+#define WIFI_CONNECT_TIMEOUT_S 5
+#define ESPNOW_DEFAULT_CHANNEL  1            // usado sem Wi-Fi nem canal salvo
 
 // ---------------- Sessões do ciclo ----------------
 // A tela seleciona o paciente de cada sessão; a data ainda é fixa.

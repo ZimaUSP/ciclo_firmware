@@ -15,7 +15,6 @@
 static ui_ip_text_fn             ip_text_provider              = NULL;
 static ui_patient_list_fn        patient_list_provider         = NULL;
 static ui_wifi_setup_fn          wifi_setup_handler            = NULL;
-static ui_wifi_status_fn         wifi_status_provider          = NULL;
 static ui_cycle_ping_fn          cycle_ping_handler            = NULL;
 static ui_cycle_status_fn        cycle_status_provider         = NULL;
 
@@ -60,7 +59,6 @@ static void set_clickable(lv_obj_t * obj, bool clickable)
 // Estado do botao GETIP
 typedef enum {
 	GETIP_IDLE = 0,
-	GETIP_WAIT_WIFI,
 	GETIP_WAIT_PING
 } getip_state_t;
 
@@ -219,29 +217,11 @@ static void ui_poll_update(lv_timer_t * timer)
 	}
 
 	// Fluxo do botao GETIP
-	if (getip_state == GETIP_WAIT_WIFI && wifi_status_provider != NULL) {
-		int ws = wifi_status_provider();
-		if (ws > 0) {
-			if (cycle_ping_handler != NULL && cycle_status_provider != NULL) {
-				cycle_ping_handler();
-				getip_state = GETIP_WAIT_PING;
-			} else {
-				set_obj_bg(ui_Panel3, COLOR_RED);
-				set_label_text(ui_Label10, "Tentar novamente");
-				getip_state = GETIP_IDLE;
-			}
-		} else if (ws < 0) {
-			set_obj_bg(ui_Panel3, COLOR_RED);
-			set_label_text(ui_Label10, "Wi-Fi indisponivel");
-			getip_state = GETIP_IDLE;
-		}
-	} else if (getip_state == GETIP_WAIT_PING && cycle_status_provider != NULL) {
+	if (getip_state == GETIP_WAIT_PING && cycle_status_provider != NULL) {
 		int cs = cycle_status_provider();
 		if (cs > 0) {
-			char text[48] = "Conectado";
-			if (ip_text_provider != NULL) ip_text_provider(text, sizeof(text));
 			set_obj_bg(ui_Panel3, COLOR_GREEN);
-			set_label_text(ui_Label10, text);
+			set_label_text(ui_Label10, "Ciclo conectado");
 			getip_state = GETIP_IDLE;
 		} else if (cs < 0) {
 			set_obj_bg(ui_Panel3, COLOR_RED);
@@ -314,12 +294,6 @@ void ui_set_patient_list_provider(ui_patient_list_fn fn)
 void ui_set_wifi_setup_handler(ui_wifi_setup_fn fn)
 {
 	wifi_setup_handler = fn;
-	ensure_ui_timer();
-}
-
-void ui_set_wifi_status_provider(ui_wifi_status_fn fn)
-{
-	wifi_status_provider = fn;
 	ensure_ui_timer();
 }
 
@@ -575,35 +549,31 @@ void pedirIP(lv_event_t * e)
 	if (ui_Label10 == NULL) return;
 	if (getip_state != GETIP_IDLE) return;
 
-	if (ip_text_provider == NULL) {
+	if (cycle_ping_handler == NULL || cycle_status_provider == NULL) {
 		set_obj_bg(ui_Panel3, COLOR_RED);
-		set_label_text(ui_Label10, "Sem servidor");
+		set_label_text(ui_Label10, "Sem teste do ciclo");
 		return;
 	}
 
 	ensure_ui_timer();
 	set_obj_bg(ui_Panel3, COLOR_BLUE);
-	set_label_text(ui_Label10, "Conectando ESPs...");
-
-	if (wifi_status_provider != NULL) {
-		getip_state = GETIP_WAIT_WIFI;
-	} else if (cycle_ping_handler != NULL && cycle_status_provider != NULL) {
-		cycle_ping_handler();
-		getip_state = GETIP_WAIT_PING;
-	} else {
-		set_obj_bg(ui_Panel3, COLOR_RED);
-		set_label_text(ui_Label10, "Tentar novamente");
-		getip_state = GETIP_IDLE;
-	}
+	set_label_text(ui_Label10, "Testando ciclo...");
+	cycle_ping_handler();
+	getip_state = GETIP_WAIT_PING;
 }
 
 void configurarWifi(lv_event_t * e)
 {
 	(void)e;
 	if (wifi_setup_handler == NULL || sessaoAtiva || start_ui_state != START_UI_IDLE) return;
-	wifi_setup_handler();
 	getip_state = GETIP_IDLE;
-	pedirIP(e);
+	if (!wifi_setup_handler()) {
+		set_obj_bg(ui_Panel3, COLOR_RED);
+		set_label_text(ui_Label10, "Ciclo ocupado");
+		return;
+	}
+	set_obj_bg(ui_Panel3, COLOR_BLUE);
+	set_label_text(ui_Label10, "GETIP");
 }
 
 void finalizarSessao(lv_event_t * e)

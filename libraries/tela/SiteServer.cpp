@@ -12,6 +12,8 @@
 #include <WebServer.h>
 #include <ESPmDNS.h>
 #include <WiFiManager.h>
+#include <Preferences.h>
+#include <esp_wifi.h>
 #include <SPI.h>
 #include <SD.h>
 #include <atomic>
@@ -177,6 +179,7 @@ static void handleRequest() {
 
 // ---------------------------------------------------------------------
 static std::atomic<bool> wifiSetupPendingOrActive{true};
+static std::atomic<bool> radioConfigured{false};
 
 static String patientNames;                              // lista de pacientes
 static volatile unsigned patientListVersion = 0;         // versao da lista de pacientes
@@ -244,10 +247,8 @@ void SiteServer::configureWiFi() {
     wifiSetupPendingOrActive = true;
 }
 
-int SiteServer::wifiStatus() {
-    if (!sdMounted) return -1;
-    if (wifiSetupPendingOrActive) return 0;
-    return WiFi.status() == WL_CONNECTED ? 1 : -1;
+bool SiteServer::radioReady() {
+    return radioConfigured && !wifiSetupPendingOrActive;
 }
 
 static void showConfigPortal(WiFiManager *manager) {
@@ -307,11 +308,13 @@ void SiteServer::task(void *param) {
 
     WiFi.setHostname(SITE_HOSTNAME);                  // antes de mode/begin
     WiFi.mode(WIFI_STA);
-    WiFi.setAutoReconnect(true);
+    WiFi.setAutoReconnect(false);
     WiFi.setSleep(false);                             // páginas carregam mais rápido
 
     WiFiManager wm;
-    wm.setConnectTimeout(20);
+    wm.setEnableConfigPortal(false);                  // portal só quando solicitado
+    wm.setConnectTimeout(WIFI_CONNECT_TIMEOUT_S);
+    wm.setWiFiAutoReconnect(false);
     wm.setConfigPortalTimeout(180);
     wm.setAPClientCheck(false);
     wm.setWebPortalClientCheck(false);
@@ -320,6 +323,11 @@ void SiteServer::task(void *param) {
     server.on("/", HTTP_GET, handleRoot);
     server.onNotFound(handleRequest);
 
+    Preferences prefs;
+    prefs.begin("tela", false);
+    uint8_t channel = prefs.getUChar("canal", ESPNOW_DEFAULT_CHANNEL);
+    if (channel < 1 || channel > 13) channel = ESPNOW_DEFAULT_CHANNEL;
+
     bool firstConnection = true;
     bool siteRunning = false;
     uint32_t lastLog = millis();
@@ -327,6 +335,7 @@ void SiteServer::task(void *param) {
         // O portal usa a mesma porta HTTP do site. Esta tarefa pode esperar;
         // o loop da tela continua rodando no outro núcleo.
         if (wifiSetupPendingOrActive) {
+            radioConfigured = false;
             if (siteRunning) {
                 stopSite();
                 siteRunning = false;
@@ -338,9 +347,13 @@ void SiteServer::task(void *param) {
             } else {
                 wm.startConfigPortal(WIFI_SETUP_AP);
             }
+            WiFi.mode(WIFI_STA);
+            // Reconectar em segundo plano pode trocar o canal durante o exercício.
+            WiFi.setAutoReconnect(false);
             if (WiFi.status() != WL_CONNECTED) {
+                WiFi.disconnect();                   // cancela a tentativa sem apagar credenciais
                 led(true, false, true);
-                setText("Wi-Fi nao conectado");
+                setText("Sem Wi-Fi");
             }
             wifiSetupPendingOrActive = false;
         }
@@ -350,12 +363,19 @@ void SiteServer::task(void *param) {
             stopSite();
             siteRunning = false;
             led(true, false, true);
-            setText("Wi-Fi caiu, reconectando");
+            setText("Sem Wi-Fi");
         }
         if (!siteRunning && online) {
             startSite();
             siteRunning = true;
         }
+        int currentChannel = WiFi.channel();
+        if (online && currentChannel > 0 && currentChannel != channel) {
+            channel = currentChannel;
+            prefs.putUChar("canal", channel);
+        }
+        radioConfigured = online || currentChannel == channel ||
+                          esp_wifi_set_channel(channel, WIFI_SECOND_CHAN_NONE) == ESP_OK;
         if (siteRunning) server.handleClient();
 
         // Linha de status a cada 30 s (endereço + memória)

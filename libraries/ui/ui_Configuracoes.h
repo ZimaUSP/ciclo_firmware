@@ -19,6 +19,7 @@ extern void ui_event_Panel3(lv_event_t * e);
 extern lv_obj_t * ui_Panel3;
 extern lv_obj_t * ui_Label8;
 extern lv_obj_t * ui_Label9;
+extern void ui_event_Dropdown2(lv_event_t * e);
 extern lv_obj_t * ui_Dropdown2;
 extern lv_obj_t * ui_Label10;
 extern void ui_event_Panel4(lv_event_t * e);

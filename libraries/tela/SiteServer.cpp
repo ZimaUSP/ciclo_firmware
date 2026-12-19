@@ -7,6 +7,7 @@
  */
 
 #include "SiteServer.hpp"
+#include "SessionStore.hpp"
 #include "config.hpp"
 #include <WiFi.h>
 #include <WebServer.h>
@@ -211,22 +212,32 @@ static void trim(char *s) {
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) s[--n] = '\0';
 }
 
+static void recoverWifiFileLocked() {
+    const char *tmp = "/wifi/redes.tmp";
+    if (SD.exists(tmp)) {
+        if (SD.exists(WIFI_LIST_FILE)) SD.remove(tmp);
+        else SD.rename(tmp, WIFI_LIST_FILE);
+    }
+}
+
 // Lê WIFI_LIST_FILE: cabeçalho "ssid,senha" e uma rede por linha. A senha é
 // tudo depois da primeira vírgula (pode ter vírgulas).
 static void loadNetworks() {
-    networkCount = 0;
+    Network loaded[WIFI_MAX_NETWORKS];
+    int count = 0;
     char list[sizeof(networkNames)] = "";
 
     xSemaphoreTake(sdLock, portMAX_DELAY);
+    recoverWifiFileLocked();
     File f = SD.open(WIFI_LIST_FILE, FILE_READ);
     if (f && !f.isDirectory()) {
         bool header = true;
-        while (f.available() && networkCount < WIFI_MAX_NETWORKS) {
+        while (f.available() && count < WIFI_MAX_NETWORKS) {
             String line = f.readStringUntil('\n');
             if (header) { header = false; continue; }
             int comma = line.indexOf(',');
             if (comma <= 0) continue;
-            Network &n = networks[networkCount];
+            Network &n = loaded[count];
             strlcpy(n.ssid, line.substring(0, comma).c_str(), sizeof(n.ssid));
             strlcpy(n.pass, line.substring(comma + 1).c_str(), sizeof(n.pass));
             trim(n.ssid);
@@ -234,18 +245,20 @@ static void loadNetworks() {
             if (n.ssid[0] == '\0') continue;
             if (list[0] != '\0') strlcat(list, "\n", sizeof(list));
             strlcat(list, n.ssid, sizeof(list));
-            networkCount++;
+            count++;
         }
     }
     if (f) f.close();
     xSemaphoreGive(sdLock);
 
     portENTER_CRITICAL(&listMux);
+    memcpy(networks, loaded, count * sizeof(Network));
+    networkCount = count;
     strlcpy(networkNames, list, sizeof(networkNames));
     networkListVersion = networkListVersion + 1;
     portEXIT_CRITICAL(&listMux);
 
-    Serial.printf("Wi-Fi: %d network(s) in %s\n", networkCount, WIFI_LIST_FILE);
+    Serial.printf("Wi-Fi: %d network(s) in %s\n", count, WIFI_LIST_FILE);
 }
 
 unsigned SiteServer::networkList(char *out, size_t len) {
@@ -306,6 +319,100 @@ void SiteServer::reloadPatients() {
     loadPatients();
 }
 
+int SiteServer::addPatient(const char *nome) {
+    if (!sdMounted || nome == NULL) return -1;
+    SessionStore store("", sdLock);
+    char id[8] = "";
+    int res = store.addPatient(nome, id);
+    if (res > 0) {
+        Serial.printf("Patient added: %s (%s)\n", nome, id);
+        loadPatients();
+    }
+    return res;
+}
+
+int SiteServer::addNetwork(const char *ssid, const char *pass) {
+    if (!sdMounted || ssid == NULL) return -1;
+
+    char cleanSsid[33];
+    char cleanPass[65];
+    strlcpy(cleanSsid, ssid, sizeof(cleanSsid));
+    strlcpy(cleanPass, pass ? pass : "", sizeof(cleanPass));
+    for (char *p = cleanSsid; *p; p++) {
+        if (*p == '\r' || *p == '\n') *p = ' ';
+    }
+    for (char *p = cleanPass; *p; p++) {
+        if (*p == '\r' || *p == '\n') *p = ' ';
+    }
+    trim(cleanSsid);
+    trim(cleanPass);
+    if (cleanSsid[0] == '\0' || strchr(cleanSsid, ',') != NULL) return -1;
+
+    xSemaphoreTake(sdLock, portMAX_DELAY);
+    recoverWifiFileLocked();
+    SD.mkdir("/wifi");
+
+    String out = "ssid,senha\n";
+    int count = 0;
+    bool updated = false;
+
+    File f = SD.open(WIFI_LIST_FILE, FILE_READ);
+    if (f && !f.isDirectory()) {
+        bool header = true;
+        while (f.available()) {
+            String line = f.readStringUntil('\n');
+            if (header) { header = false; continue; }
+            int comma = line.indexOf(',');
+            if (comma <= 0) continue;
+            char existingSsid[33];
+            char existingPass[65];
+            strlcpy(existingSsid, line.substring(0, comma).c_str(), sizeof(existingSsid));
+            strlcpy(existingPass, line.substring(comma + 1).c_str(), sizeof(existingPass));
+            trim(existingSsid);
+            trim(existingPass);
+            if (existingSsid[0] == '\0') continue;
+
+            if (strcmp(existingSsid, cleanSsid) == 0) {
+                if (!updated) {
+                    out += String(cleanSsid) + "," + String(cleanPass) + "\n";
+                    updated = true;
+                    count++;
+                }
+            } else {
+                out += String(existingSsid) + "," + String(existingPass) + "\n";
+                count++;
+            }
+        }
+    }
+    if (f) f.close();
+
+    if (!updated) {
+        if (count >= WIFI_MAX_NETWORKS) {
+            xSemaphoreGive(sdLock);
+            return -2;
+        }
+        out += String(cleanSsid) + "," + String(cleanPass) + "\n";
+    }
+
+    const char *tmp = "/wifi/redes.tmp";
+    File wf = SD.open(tmp, FILE_WRITE);
+    bool ok = false;
+    if (wf) {
+        ok = (wf.print(out) == out.length());
+        wf.close();
+    }
+    if (ok) {
+        SD.remove(WIFI_LIST_FILE);
+        ok = SD.rename(tmp, WIFI_LIST_FILE);
+    }
+    xSemaphoreGive(sdLock);
+
+    if (!ok) return -1;
+    Serial.printf("Wi-Fi %s: %s\n", updated ? "updated" : "added", cleanSsid);
+    loadNetworks();
+    return updated ? 2 : 1;
+}
+
 void SiteServer::connectTo(const char *ssid) {
     char text[48];
     snprintf(text, sizeof(text), "Conectando a %s...", ssid);
@@ -330,11 +437,18 @@ int SiteServer::wifiStatus() {
     return -1;
 }
 
-static const Network *findNetwork(const char *ssid) {
+static bool findNetwork(const char *ssid, Network &out) {
+    bool found = false;
+    portENTER_CRITICAL(&listMux);
     for (int i = 0; i < networkCount; i++) {
-        if (strcmp(networks[i].ssid, ssid) == 0) return &networks[i];
+        if (strcmp(networks[i].ssid, ssid) == 0) {
+            out = networks[i];
+            found = true;
+            break;
+        }
     }
-    return NULL;
+    portEXIT_CRITICAL(&listMux);
+    return found;
 }
 
 static void beginConnect(const Network &n) {
@@ -395,8 +509,8 @@ static void wifiLoop() {
         connectRequested = false;
         portEXIT_CRITICAL(&requestMux);
 
-        const Network *n = findNetwork(ssid);
-        if (n == NULL) {
+        Network found;
+        if (!findNetwork(ssid, found)) {
             portENTER_CRITICAL(&requestMux);
             lastConnectFailed = true;
             portEXIT_CRITICAL(&requestMux);
@@ -404,7 +518,7 @@ static void wifiLoop() {
         } else if (WiFi.status() == WL_CONNECTED && strcmp(currentSsid, ssid) == 0) {
             updateText();                             // já está nessa rede
         } else {
-            beginConnect(*n);
+            beginConnect(found);
         }
     }
 
@@ -456,9 +570,9 @@ void SiteServer::task(void *param) {
 
     prefs.begin("tela", false);
     String last = prefs.getString("ssid", "");
-    const Network *n = last.length() ? findNetwork(last.c_str()) : NULL;
-    if (n != NULL) {
-        beginConnect(*n);
+    Network savedNet;
+    if (last.length() && findNetwork(last.c_str(), savedNet)) {
+        beginConnect(savedNet);
     } else if (networkCount == 0) {
         led(true, false, true);
         setText("Sem redes no cartao");

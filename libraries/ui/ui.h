@@ -36,6 +36,7 @@ extern "C" {
 #include "ui_SelecaoTempo.h"
 #include "ui_ModoPassivo.h"
 #include "ui_ModoResistivo.h"
+#include "ui_Cadastro.h"
 
 ///////////////////// VARIABLES ////////////////////
 
@@ -45,8 +46,8 @@ extern "C" {
 extern lv_obj_t * ui____initial_actions0;
 
 // IMAGES AND IMAGE SETS
-LV_IMG_DECLARE(ui_img_zima_png);    // assets/tela/zima.png
-LV_IMG_DECLARE(ui_img_hu_png);    // assets/tela/hu.png
+LV_IMG_DECLARE(ui_img_zima_png);    // assets/zima.png
+LV_IMG_DECLARE(ui_img_hu_png);    // assets/hu.png
 
 // UI INIT
 void ui_init(void);

@@ -20,6 +20,9 @@ extern "C" {
 void iniciarCronometro(lv_event_t * e);
 void pararCronometro(lv_event_t * e);
 void pacienteSelecionado(lv_event_t * e);
+void redeSelecionada(lv_event_t * e);
+void salvarCadastro(lv_event_t * e);
+void cancelarCadastro(lv_event_t * e);
 void selecionarModo(lv_event_t * e);
 void modoPassivo(lv_event_t * e);
 void modoResistivo(lv_event_t * e);
@@ -46,6 +49,14 @@ void ui_set_wifi_list_provider(ui_wifi_list_fn fn);
 typedef unsigned (*ui_patient_list_fn)(char * out, size_t len);
 void ui_set_patient_list_provider(ui_patient_list_fn fn);
 
+// Cadastra um novo paciente no cartão SD (1 = criado, 0 = já existe, <0 = erro)
+typedef int (*ui_patient_add_fn)(const char * nome);
+void ui_set_patient_add_handler(ui_patient_add_fn fn);
+
+// Cadastra (ou atualiza) uma rede Wi-Fi no cartão SD (1/2 = ok, -2 = limite, -1 = erro)
+typedef int (*ui_wifi_add_fn)(const char * ssid, const char * pass);
+void ui_set_wifi_add_handler(ui_wifi_add_fn fn);
+
 // Pede para conectar na rede escolhida (chamada pelo botão GETIP).
 typedef void (*ui_wifi_connect_fn)(const char * ssid);
 void ui_set_wifi_connect_handler(ui_wifi_connect_fn fn);
@@ -64,6 +75,7 @@ void ui_set_cycle_check(ui_cycle_ping_fn ping, ui_cycle_status_fn status);
 typedef void (*ui_session_start_fn)(uint8_t mode, uint8_t duration_min, uint8_t param);
 typedef int  (*ui_session_status_fn)(void);
 typedef void (*ui_session_abort_fn)(void);
+typedef bool (*ui_session_remote_aborted_fn)(void);
 typedef uint32_t (*ui_session_saved_count_fn)(void);
 typedef void (*ui_patient_set_fn)(const char * nome);
 
@@ -71,6 +83,7 @@ void ui_set_session_handlers(ui_session_start_fn start,
                              ui_session_status_fn start_status,
                              ui_session_abort_fn abort_fn,
                              ui_session_status_fn abort_status,
+                             ui_session_remote_aborted_fn remote_aborted,
                              ui_session_saved_count_fn saved_count,
                              ui_patient_set_fn set_patient);
 

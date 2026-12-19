@@ -36,6 +36,9 @@ class SessionLink {
         // Resultado do cancelamento (1: confirmado, 0: esperando, -1: timeout)
         static int abortStatus();
 
+        // Verdadeiro se o ciclo encerrou a sessao ativa por conta propria (ex.: espasmo)
+        static bool remoteAborted();
+
         // Total de sessoes salvas no cartao SD
         static uint32_t savedSessionsCount();
 };

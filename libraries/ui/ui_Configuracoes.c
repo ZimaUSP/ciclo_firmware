@@ -24,6 +24,16 @@ void ui_event_Panel3(lv_event_t * e)
     }
 }
 
+// Alterado à mão: detecta "Adicionar rede" na lista de Wi-Fi
+void ui_event_Dropdown2(lv_event_t * e)
+{
+    lv_event_code_t event_code = lv_event_get_code(e);
+
+    if(event_code == LV_EVENT_VALUE_CHANGED) {
+        redeSelecionada(e);
+    }
+}
+
 // Alterado à mão (ver README): o botão "Voltar" não tinha evento; agora volta para o Início
 void ui_event_Panel4(lv_event_t * e)
 {
@@ -79,7 +89,8 @@ void ui_Configuracoes_screen_init(void)
     lv_label_set_text(ui_Label9, "Wi-Fi");
 
     ui_Dropdown2 = lv_dropdown_create(ui_Configuracoes);
-    lv_dropdown_set_options(ui_Dropdown2, "ZIMA 5G\neduroam\nPoliSemFio");
+    lv_dropdown_set_options(ui_Dropdown2, "Adicionar rede\nZIMA 5G\neduroam\nPoliSemFio");
+    lv_dropdown_set_selected(ui_Dropdown2, 1);
     lv_obj_set_width(ui_Dropdown2, 178);
     lv_obj_set_height(ui_Dropdown2, LV_SIZE_CONTENT);    /// 1
     lv_obj_set_x(ui_Dropdown2, 24);
@@ -114,6 +125,7 @@ void ui_Configuracoes_screen_init(void)
     lv_label_set_text(ui_Label22, "Voltar");
     lv_obj_set_style_text_font(ui_Label22, &lv_font_montserrat_18, LV_PART_MAIN | LV_STATE_DEFAULT);
 
+    lv_obj_add_event_cb(ui_Dropdown2, ui_event_Dropdown2, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_Panel3, ui_event_Panel3, LV_EVENT_ALL, NULL);
     lv_obj_add_event_cb(ui_Panel4, ui_event_Panel4, LV_EVENT_ALL, NULL);
 

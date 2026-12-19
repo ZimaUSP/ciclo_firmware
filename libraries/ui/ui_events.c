@@ -15,6 +15,8 @@
 static ui_ip_text_fn             ip_text_provider              = NULL;
 static ui_wifi_list_fn           wifi_list_provider            = NULL;
 static ui_patient_list_fn        patient_list_provider         = NULL;
+static ui_patient_add_fn         patient_add_handler           = NULL;
+static ui_wifi_add_fn            wifi_add_handler              = NULL;
 static ui_wifi_connect_fn        wifi_connect_handler          = NULL;
 static ui_wifi_status_fn         wifi_status_provider          = NULL;
 static ui_cycle_ping_fn          cycle_ping_handler            = NULL;
@@ -22,10 +24,15 @@ static ui_cycle_status_fn        cycle_status_provider         = NULL;
 
 static ui_session_start_fn       session_start_handler         = NULL;
 static ui_session_status_fn      session_start_status_provider = NULL;
-static ui_session_abort_fn       session_abort_handler         = NULL;
-static ui_session_status_fn      session_abort_status_provider = NULL;
-static ui_session_saved_count_fn session_saved_count_provider  = NULL;
+static ui_session_abort_fn          session_abort_handler          = NULL;
+static ui_session_status_fn         session_abort_status_provider  = NULL;
+static ui_session_remote_aborted_fn session_remote_aborted_provider = NULL;
+static ui_session_saved_count_fn    session_saved_count_provider   = NULL;
 static ui_patient_set_fn         patient_set_handler           = NULL;
+
+// Opções fixas no topo das listas
+#define OPT_ADD_PATIENT      "Adicionar paciente"
+#define OPT_ADD_NETWORK      "Adicionar rede"
 
 // Cores dos botoes
 #define COLOR_BLUE           0x3A3AF9    // carregando
@@ -73,9 +80,20 @@ typedef enum {
 static getip_state_t getip_state = GETIP_IDLE;
 static lv_timer_t * ui_poll_timer = NULL;
 static unsigned shown_list_version = (unsigned)-1;
+static bool wifi_list_loaded = false;
 static bool list_ready = false;
+static uint16_t last_wifi_sel_idx = 1;
+static char pending_select_ssid[33] = "";
 static unsigned shown_patient_list_version = (unsigned)-1;
+static bool patient_list_loaded = false;
 static bool patient_list_ready = false;
+
+typedef enum {
+	CADASTRO_PACIENTE = 0,
+	CADASTRO_REDE
+} cadastro_tipo_t;
+
+static cadastro_tipo_t cadastro_tipo = CADASTRO_PACIENTE;
 
 // Estado da selecao e sessao
 typedef enum {
@@ -156,41 +174,115 @@ static void voltarParaInicio(void)
 	_ui_screen_change(&ui_Inicio, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_Inicio_screen_init);
 }
 
+static int find_option_index(const char * opts, const char * target)
+{
+	if (opts == NULL || target == NULL || target[0] == '\0') return -1;
+	int idx = 0;
+	const char * p = opts;
+	while (*p != '\0') {
+		const char * nl = strchr(p, '\n');
+		size_t len = (nl != NULL) ? (size_t)(nl - p) : strlen(p);
+		if (len == strlen(target) && strncmp(p, target, len) == 0) {
+			return idx;
+		}
+		if (nl == NULL) break;
+		p = nl + 1;
+		idx++;
+	}
+	return -1;
+}
+
+static void trim_copy(char * dst, size_t dst_sz, const char * src)
+{
+	if (dst == NULL || dst_sz == 0) return;
+	if (src == NULL) {
+		dst[0] = '\0';
+		return;
+	}
+	while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') src++;
+	size_t n = strlen(src);
+	while (n > 0 && (src[n - 1] == ' ' || src[n - 1] == '\t' || src[n - 1] == '\r' || src[n - 1] == '\n')) n--;
+	if (n >= dst_sz) n = dst_sz - 1;
+	memcpy(dst, src, n);
+	dst[n] = '\0';
+}
+
 // Timer de atualizacao da interface
 static void ui_poll_update(lv_timer_t * timer)
 {
 	(void)timer;
 
-	// Lista de redes Wi-Fi do cartao
+	// Lista de redes Wi-Fi do cartao ("Adicionar rede" sempre em primeiro)
 	if (wifi_list_provider != NULL && ui_Dropdown2 != NULL) {
-		static char list[256];
-		unsigned version = wifi_list_provider(list, sizeof(list));
+		static char raw_list[320];
+		static char opts[384];
+		unsigned version = wifi_list_provider(raw_list, sizeof(raw_list));
 		if (version != shown_list_version) {
 			shown_list_version = version;
-			list_ready = (version != 0 && list[0] != '\0');
-			if (version == 0) lv_dropdown_set_options(ui_Dropdown2, "Carregando...");
-			else if (!list_ready) lv_dropdown_set_options(ui_Dropdown2, "Sem redes no cartao");
-			else lv_dropdown_set_options(ui_Dropdown2, list);
+			if (version == 0) {
+				wifi_list_loaded = false;
+				list_ready = false;
+				lv_dropdown_set_options(ui_Dropdown2, "Carregando...");
+			} else {
+				char prev_ssid[33] = "";
+				if (wifi_list_loaded && list_ready) {
+					lv_dropdown_get_selected_str(ui_Dropdown2, prev_ssid, sizeof(prev_ssid));
+					if (strcmp(prev_ssid, OPT_ADD_NETWORK) == 0) prev_ssid[0] = '\0';
+				}
+				wifi_list_loaded = true;
+				list_ready = (raw_list[0] != '\0');
+				if (list_ready) {
+					lv_snprintf(opts, sizeof(opts), "%s\n%s", OPT_ADD_NETWORK, raw_list);
+				} else {
+					lv_snprintf(opts, sizeof(opts), "%s", OPT_ADD_NETWORK);
+				}
+				lv_dropdown_set_options(ui_Dropdown2, opts);
+
+				int sel_idx = -1;
+				if (pending_select_ssid[0] != '\0') {
+					sel_idx = find_option_index(opts, pending_select_ssid);
+					pending_select_ssid[0] = '\0';
+				}
+				if (sel_idx <= 0 && prev_ssid[0] != '\0') {
+					sel_idx = find_option_index(opts, prev_ssid);
+				}
+				if (sel_idx > 0) {
+					lv_dropdown_set_selected(ui_Dropdown2, (uint16_t)sel_idx);
+				} else if (list_ready) {
+					lv_dropdown_set_selected(ui_Dropdown2, 1);
+				} else {
+					lv_dropdown_set_selected(ui_Dropdown2, 0);
+				}
+				last_wifi_sel_idx = lv_dropdown_get_selected(ui_Dropdown2);
+			}
 		}
 	}
 
-	// Lista de pacientes do cartao
+	// Lista de pacientes do cartao ("Adicionar paciente" sempre em primeiro)
 	if (patient_list_provider != NULL && ui_Dropdown1 != NULL) {
 		unsigned version = patient_list_provider(NULL, 0);
 		if (version != shown_patient_list_version) {
 			shown_patient_list_version = version;
 			if (version == 0) {
+				patient_list_loaded = false;
 				patient_list_ready = false;
 				lv_dropdown_set_options(ui_Dropdown1, "Carregando...");
 			} else {
 				char * plist = (char *)malloc(2048);
-				if (plist != NULL) {
+				char * opts = (char *)malloc(2080);
+				if (plist != NULL && opts != NULL) {
 					patient_list_provider(plist, 2048);
+					patient_list_loaded = true;
 					patient_list_ready = (plist[0] != '\0');
-					if (!patient_list_ready) lv_dropdown_set_options(ui_Dropdown1, "Sem pacientes no cartao");
-					else lv_dropdown_set_options(ui_Dropdown1, plist);
-					free(plist);
+					if (patient_list_ready) {
+						lv_snprintf(opts, 2080, "%s\n%s", OPT_ADD_PATIENT, plist);
+					} else {
+						lv_snprintf(opts, 2080, "%s", OPT_ADD_PATIENT);
+					}
+					lv_dropdown_set_options(ui_Dropdown1, opts);
 				}
+				free(plist);
+				free(opts);
 			}
 		}
 	}
@@ -271,10 +363,12 @@ static void ui_poll_update(lv_timer_t * timer)
 		}
 	}
 
-	// Volta para o inicio quando a sessao termina
+	// Volta para o inicio quando a sessao termina ou e abortada pelo ciclo (ex.: espasmo)
 	if (sessaoAtiva && abort_ui_state == ABORT_UI_IDLE) {
-		if (session_saved_count_provider != NULL &&
-		    session_saved_count_provider() != savedCountAtStart) {
+		if (session_remote_aborted_provider != NULL && session_remote_aborted_provider()) {
+			voltarParaInicio();
+		} else if (session_saved_count_provider != NULL &&
+		           session_saved_count_provider() != savedCountAtStart) {
 			voltarParaInicio();
 		} else if (limiteAtingido && lv_tick_elaps(limiteAtingidoAt) >= NATURAL_END_FALLBACK_MS) {
 			voltarParaInicio();
@@ -307,6 +401,18 @@ void ui_set_patient_list_provider(ui_patient_list_fn fn)
 	ensure_ui_timer();
 }
 
+void ui_set_patient_add_handler(ui_patient_add_fn fn)
+{
+	patient_add_handler = fn;
+	ensure_ui_timer();
+}
+
+void ui_set_wifi_add_handler(ui_wifi_add_fn fn)
+{
+	wifi_add_handler = fn;
+	ensure_ui_timer();
+}
+
 void ui_set_wifi_connect_handler(ui_wifi_connect_fn fn)
 {
 	wifi_connect_handler = fn;
@@ -330,6 +436,7 @@ void ui_set_session_handlers(ui_session_start_fn start,
                              ui_session_status_fn start_status,
                              ui_session_abort_fn abort_fn,
                              ui_session_status_fn abort_status,
+                             ui_session_remote_aborted_fn remote_aborted,
                              ui_session_saved_count_fn saved_count,
                              ui_patient_set_fn set_patient)
 {
@@ -337,6 +444,7 @@ void ui_set_session_handlers(ui_session_start_fn start,
 	session_start_status_provider = start_status;
 	session_abort_handler = abort_fn;
 	session_abort_status_provider = abort_status;
+	session_remote_aborted_provider = remote_aborted;
 	session_saved_count_provider = saved_count;
 	patient_set_handler = set_patient;
 	ensure_ui_timer();
@@ -430,16 +538,128 @@ void pararCronometro(lv_event_t * e)
 
 void pacienteSelecionado(lv_event_t * e)
 {
-	if (patient_list_provider != NULL && !patient_list_ready) return;
+	if (patient_list_provider != NULL && !patient_list_loaded) return;
 
 	lv_obj_t * dd = lv_event_get_target(e);
-	if (dd != NULL) {
-		lv_dropdown_get_selected_str(dd, pacienteAtual, sizeof(pacienteAtual));
+	if (dd == NULL) return;
+
+	char sel[64] = "";
+	lv_dropdown_get_selected_str(dd, sel, sizeof(sel));
+
+	if (strcmp(sel, OPT_ADD_PATIENT) == 0) {
+		cadastro_tipo = CADASTRO_PACIENTE;
+		ui_Cadastro_abrir(false);
+		return;
 	}
+
+	if (patient_list_provider != NULL && !patient_list_ready) return;
+
+	strncpy(pacienteAtual, sel, sizeof(pacienteAtual) - 1);
+	pacienteAtual[sizeof(pacienteAtual) - 1] = '\0';
 	modoAtual = "-";
 	modoSel = MODO_NENHUM;
 	atualizarCabecalhos();
 	_ui_screen_change(&ui_PacienteSelecionado, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_PacienteSelecionado_screen_init);
+}
+
+void redeSelecionada(lv_event_t * e)
+{
+	if (wifi_list_provider != NULL && !wifi_list_loaded) return;
+
+	lv_obj_t * dd = lv_event_get_target(e);
+	if (dd == NULL) return;
+
+	char sel[64] = "";
+	lv_dropdown_get_selected_str(dd, sel, sizeof(sel));
+
+	if (strcmp(sel, OPT_ADD_NETWORK) == 0) {
+		cadastro_tipo = CADASTRO_REDE;
+		ui_Cadastro_abrir(true);
+		return;
+	}
+
+	last_wifi_sel_idx = lv_dropdown_get_selected(dd);
+}
+
+void cancelarCadastro(lv_event_t * e)
+{
+	(void)e;
+	if (cadastro_tipo == CADASTRO_REDE) {
+		if (ui_Dropdown2 != NULL && (list_ready || wifi_list_provider == NULL) && last_wifi_sel_idx > 0) {
+			lv_dropdown_set_selected(ui_Dropdown2, last_wifi_sel_idx);
+		}
+		_ui_screen_change(&ui_Configuracoes, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_Configuracoes_screen_init);
+	} else {
+		_ui_screen_change(&ui_Inicio, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_Inicio_screen_init);
+	}
+}
+
+void salvarCadastro(lv_event_t * e)
+{
+	(void)e;
+	if (ui_TaCampo1 == NULL) return;
+
+	if (cadastro_tipo == CADASTRO_PACIENTE) {
+		char nome[48];
+		trim_copy(nome, sizeof(nome), lv_textarea_get_text(ui_TaCampo1));
+		if (nome[0] == '\0') {
+			ui_Cadastro_set_status("Digite o nome do paciente");
+			ui_Cadastro_focar(ui_TaCampo1);
+			return;
+		}
+		if (strchr(nome, ',') != NULL || strchr(nome, '"') != NULL) {
+			ui_Cadastro_set_status("Nao use virgula ou aspas");
+			ui_Cadastro_focar(ui_TaCampo1);
+			return;
+		}
+		if (patient_add_handler == NULL) {
+			ui_Cadastro_set_status("Sem cartao SD");
+			return;
+		}
+		int res = patient_add_handler(nome);
+		if (res == 0) {
+			ui_Cadastro_set_status("Paciente ja existe");
+			return;
+		}
+		if (res < 0) {
+			ui_Cadastro_set_status("Erro ao salvar no SD");
+			return;
+		}
+		ui_poll_update(NULL);
+		_ui_screen_change(&ui_Inicio, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_Inicio_screen_init);
+	} else {
+		char ssid[33];
+		char pass[65];
+		trim_copy(ssid, sizeof(ssid), lv_textarea_get_text(ui_TaCampo1));
+		trim_copy(pass, sizeof(pass), ui_TaCampo2 != NULL ? lv_textarea_get_text(ui_TaCampo2) : "");
+		if (ssid[0] == '\0') {
+			ui_Cadastro_set_status("Digite o nome da rede");
+			ui_Cadastro_focar(ui_TaCampo1);
+			return;
+		}
+		if (strchr(ssid, ',') != NULL) {
+			ui_Cadastro_set_status("SSID nao pode ter virgula");
+			ui_Cadastro_focar(ui_TaCampo1);
+			return;
+		}
+		if (wifi_add_handler == NULL) {
+			ui_Cadastro_set_status("Sem cartao SD");
+			return;
+		}
+		int res = wifi_add_handler(ssid, pass);
+		if (res == -2) {
+			ui_Cadastro_set_status("Limite de redes atingido");
+			return;
+		}
+		if (res < 0) {
+			ui_Cadastro_set_status("Erro ao salvar no SD");
+			return;
+		}
+		strncpy(pending_select_ssid, ssid, sizeof(pending_select_ssid) - 1);
+		pending_select_ssid[sizeof(pending_select_ssid) - 1] = '\0';
+		ui_poll_update(NULL);
+		_ui_screen_change(&ui_Configuracoes, LV_SCR_LOAD_ANIM_FADE_ON, 50, 0, &ui_Configuracoes_screen_init);
+	}
 }
 
 void selecionarModo(lv_event_t * e)
@@ -559,14 +779,24 @@ void pedirIP(lv_event_t * e)
 		return;
 	}
 
-	ensure_ui_timer();
-	set_obj_bg(ui_Panel3, COLOR_BLUE);
-	set_label_text(ui_Label10, "Conectando ESPs...");
-
-	if (wifi_connect_handler != NULL && list_ready && ui_Dropdown2 != NULL) {
-		char ssid[64];
-		lv_dropdown_get_selected_str(ui_Dropdown2, ssid, sizeof(ssid));
+	if (wifi_connect_handler != NULL && ui_Dropdown2 != NULL) {
+		char ssid[64] = "";
+		if (list_ready) {
+			lv_dropdown_get_selected_str(ui_Dropdown2, ssid, sizeof(ssid));
+		}
+		if (!list_ready || ssid[0] == '\0' || strcmp(ssid, OPT_ADD_NETWORK) == 0) {
+			set_obj_bg(ui_Panel3, COLOR_RED);
+			set_label_text(ui_Label10, "Escolha uma rede");
+			return;
+		}
+		ensure_ui_timer();
+		set_obj_bg(ui_Panel3, COLOR_BLUE);
+		set_label_text(ui_Label10, "Conectando ESPs...");
 		wifi_connect_handler(ssid);
+	} else {
+		ensure_ui_timer();
+		set_obj_bg(ui_Panel3, COLOR_BLUE);
+		set_label_text(ui_Label10, "Conectando ESPs...");
 	}
 
 	if (wifi_status_provider != NULL) {

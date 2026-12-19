@@ -56,6 +56,7 @@ static uint8_t startAttempts = 0;
 
 // Estado de cancelamento da sessao
 static int abortState = -1;                 // 0 = esperando, 1 = confirmado, -1 = falha/idle
+static bool remoteAbortedFlag = false;
 static CtSessionAbort abortPacket = {};
 static uint32_t abortStartedAt = 0;
 static uint32_t abortNextSendAt = 0;
@@ -121,6 +122,7 @@ void SessionLink::startSession(uint8_t mode, uint8_t durationMin, uint8_t param)
     startPacket.duration_min = durationMin;
     startPacket.param = param;
     startState = 0;
+    remoteAbortedFlag = false;
     startStartedAt = now;
     startNextSendAt = 0;                    // envia na hora
     startAttempts = 0;
@@ -176,6 +178,14 @@ int SessionLink::abortStatus() {
     return st;
 }
 
+bool SessionLink::remoteAborted() {
+    portENTER_CRITICAL(&cmdMux);
+    bool aborted = remoteAbortedFlag;
+    remoteAbortedFlag = false;
+    portEXIT_CRITICAL(&cmdMux);
+    return aborted;
+}
+
 uint32_t SessionLink::savedSessionsCount() {
     return savedCount;
 }
@@ -220,6 +230,9 @@ static void onReceive(const uint8_t *mac, const uint8_t *data, int len) {
                 if (abortState == 0 &&
                     (a->request_id == abortPacket.request_id || abortPacket.request_id == 0)) {
                     abortState = 1;
+                    activeSessionRequestId = 0;
+                } else if (activeSessionRequestId != 0 && a->request_id == activeSessionRequestId) {
+                    remoteAbortedFlag = true;
                     activeSessionRequestId = 0;
                 }
                 portEXIT_CRITICAL(&cmdMux);

@@ -53,6 +53,14 @@ class SiteServer {
         // Recarrega /patients.csv do cartao
         static void reloadPatients();
 
+        // Adiciona um paciente em /patients.csv e cria /patients/<id>.csv.
+        // Retorno: 1 = criado, 0 = já existe, -1 = erro / sem cartão SD.
+        static int addPatient(const char *nome);
+
+        // Adiciona (ou atualiza a senha de) uma rede Wi-Fi em /wifi/redes.csv.
+        // Retorno: 1 = adicionada, 2 = senha atualizada, -1 = erro / sem SD, -2 = limite atingido.
+        static int addNetwork(const char *ssid, const char *pass);
+
         // Pede para conectar na rede (precisa estar em /wifi/redes.csv)
         static void connectTo(const char *ssid);
 

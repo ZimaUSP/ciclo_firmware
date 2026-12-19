@@ -55,7 +55,7 @@ void ui_Inicio_screen_init(void)
 
     ui_Dropdown1 = lv_dropdown_create(ui_Inicio);
     lv_dropdown_set_dir(ui_Dropdown1, LV_DIR_TOP);
-    lv_dropdown_set_options(ui_Dropdown1, "Carla #223\nEduardo #156\nJose #33");
+    lv_dropdown_set_options(ui_Dropdown1, "Adicionar paciente\nCarla #223\nEduardo #156\nJose #33");
     lv_dropdown_set_text(ui_Dropdown1, "Selecionar paciente");
     lv_obj_set_width(ui_Dropdown1, 209);
     lv_obj_set_height(ui_Dropdown1, 34);

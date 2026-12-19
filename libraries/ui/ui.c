@@ -42,6 +42,7 @@ void ui_init(void)
     ui_SelecaoTempo_screen_init();
     ui_ModoPassivo_screen_init();
     ui_ModoResistivo_screen_init();
+    ui_Cadastro_screen_init();
     ui____initial_actions0 = lv_obj_create(NULL);
     lv_disp_load_scr(ui_Inicio);
 }
@@ -55,4 +56,5 @@ void ui_destroy(void)
     ui_SelecaoTempo_screen_destroy();
     ui_ModoPassivo_screen_destroy();
     ui_ModoResistivo_screen_destroy();
+    ui_Cadastro_screen_destroy();
 }

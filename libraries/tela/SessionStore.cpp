@@ -213,3 +213,67 @@ bool SessionStore::save(const char *nome, const char *modo, const char *data,
     }
     return ok;
 }
+
+int SessionStore::addPatient(const char *nome, char *idOut) {
+    String name = cleanName(nome);
+    if (name.length() == 0) return -1;
+
+    lock();
+    recoverLocked();
+    if (root.length()) SD.mkdir(root);
+    SD.mkdir(path("/patients"));
+
+    String patients = readAll(path("/patients.csv"));
+    if (patients.length() == 0) patients = PATIENTS_HEADER;
+    if (!patients.endsWith("\n")) patients += "\n";
+
+    String existingId;
+    long maxId = 0;
+    int pos = patients.indexOf('\n') + 1;
+    while (pos > 0 && pos < (int)patients.length()) {
+        int end = patients.indexOf('\n', pos);
+        if (end < 0) end = patients.length();
+        String line = patients.substring(pos, end);
+        String lineName = field(line, 0);
+        String lineId = field(line, 1);
+        char *end2;
+        long n = strtol(lineId.c_str(), &end2, 16);
+        if (lineId.length() == 4 && *end2 == '\0' && n > maxId) maxId = n;
+        if (existingId.length() == 0 && lineName.equalsIgnoreCase(name)) existingId = lineId;
+        pos = end + 1;
+    }
+
+    if (existingId.length() > 0) {
+        String patientFile = path("/patients/") + existingId + ".csv";
+        if (!SD.exists(patientFile)) {
+            writeAll(patientFile, PATIENT_SESSIONS_HEADER);
+        }
+        unlock();
+        if (idOut) strlcpy(idOut, existingId.c_str(), 8);
+        return 0;
+    }
+
+    if (maxId >= 0xFFFF) { unlock(); return -1; }
+    char hex[8];
+    snprintf(hex, sizeof(hex), "%04lX", maxId + 1);
+    String id(hex);
+
+    // Cria /patients/<id>.csv com cabeçalho para o site abrir sem erro antes da 1a sessão
+    String patientFile = path("/patients/") + id + ".csv";
+    bool ok = writeAll(patientFile, PATIENT_SESSIONS_HEADER);
+
+    if (ok) {
+        patients += name + "," + id + ",0,0,0\n";
+        String csv = path("/patients.csv");
+        String tmp = path("/patients.tmp");
+        ok = writeAll(tmp, patients);
+        if (ok) {
+            SD.remove(csv);
+            ok = SD.rename(tmp, csv);
+        }
+    }
+    unlock();
+
+    if (ok && idOut) strlcpy(idOut, id.c_str(), 8);
+    return ok ? 1 : -1;
+}

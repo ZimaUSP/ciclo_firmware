@@ -58,6 +58,11 @@ class SessionStore {
                   float distancia, float rpm,
                   const SessionRow *rows, int count,
                   char *idOut = NULL, int *numeroOut = NULL);
+
+        // Cadastra um novo paciente em patients.csv (com contadores zerados) e cria
+        // patients/<id>.csv com o cabeçalho.
+        // Retorno: 1 = criado, 0 = já existe, -1 = erro (nome inválido ou falha no SD).
+        int addPatient(const char *nome, char *idOut = NULL);
 };
 
 #endif

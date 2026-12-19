@@ -40,11 +40,13 @@ void setup() {
     }
     ui_init();
 
-    // Lista de pacientes do cartao SD
+    // Lista e cadastro de pacientes no cartao SD
     ui_set_patient_list_provider(SiteServer::patientList);
+    ui_set_patient_add_handler(SiteServer::addPatient);
 
-    // Tela Configurações: lista de redes, botão GETIP e estado da conexão
+    // Tela Configurações: lista/cadastro de redes, botão GETIP e estado da conexão
     ui_set_wifi_list_provider(SiteServer::networkList);
+    ui_set_wifi_add_handler(SiteServer::addNetwork);
     ui_set_wifi_connect_handler(SiteServer::connectTo);
     ui_set_wifi_status_provider(SiteServer::wifiStatus);
     ui_set_ip_text_provider(SiteServer::addressText);
@@ -55,6 +57,7 @@ void setup() {
                             SessionLink::startStatus,
                             SessionLink::abortSession,
                             SessionLink::abortStatus,
+                            SessionLink::remoteAborted,
                             SessionLink::savedSessionsCount,
                             SessionLink::setPatient);
 

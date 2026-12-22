@@ -75,8 +75,7 @@ void ui_SelecaoTempo_screen_init(void)
     lv_obj_set_style_text_font(ui_Label1, &lv_font_montserrat_18, LV_PART_MAIN | LV_STATE_DEFAULT);
 
     ui_ArcoTempo = lv_arc_create(ui_SelecaoTempo);
-    lv_obj_set_width(ui_ArcoTempo, 150);
-    lv_obj_set_height(ui_ArcoTempo, 117);
+    lv_obj_set_size(ui_ArcoTempo, 117, 117);
     lv_obj_set_x(ui_ArcoTempo, 65);
     lv_obj_set_y(ui_ArcoTempo, 0);
     lv_obj_set_align(ui_ArcoTempo, LV_ALIGN_CENTER);
